@@ -556,15 +556,16 @@ const CONFIG = {
   hp: 100,
   damage: { head: 32, body: 14, limb: 7 },
   mag: 30,
-  reloadMs: 2100,
-  fireGapMs: 125,
+  reloadMs: 1850,
+  fireGapMs: 95,
   minPoseScore: 0.18,
   minKpScore: 0.18,
-  multiPoseMaxDim: 384,
+  multiPoseMaxDim: 256,
   minMatchScore: savedThresh,
   hysteresisBonus: 0.08,
   trackTtlMs: 2400,
-  embRefreshMs: 1500,
+  appRefreshMs: 220,
+  embRefreshMs: 3800,
   maxPlayers: 4
 };
 
@@ -856,8 +857,9 @@ async function startCamera(nextFacing = facing) {
     stream = await navigator.mediaDevices.getUserMedia({
       video: {
         facingMode: facing,
-        width: { ideal: 1280, min: 480 },
-        height: { ideal: 720, min: 360 }
+        width: { ideal: 640, min: 320 },
+        height: { ideal: 480, min: 240 },
+        frameRate: { ideal: 60, min: 24 }
       },
       audio: false
     });
@@ -1355,7 +1357,7 @@ async function detectPeople() {
       rx = (vw - rw) / 2;
       ry = (vh - rh) / 2;
     }
-    const maxW = 640;
+    const maxW = 320;
     const dw = Math.min(maxW, Math.round(rw));
     const dh = Math.max(120, Math.round(rh * (dw / rw)));
     if (detectCv.width !== dw || detectCv.height !== dh) {
@@ -1419,22 +1421,34 @@ async function detectLoop() {
     try {
       const raw = await detectPeople();
       const candidates = getCandidatePlayers();
-      const enriched = raw.map(p => ({
-        ...p,
-        parts: getBodyParts(p),
-        app: extractAppearance(p),
-        tid: getOrAssignTrack(p, now),
-        rawBest: 0
-      }));
+      const needApp = mode !== 'scan' && !(mode === 'practice' && practiceKind === 'any');
+      const enriched = raw.map(p => {
+        const tid = getOrAssignTrack(p, now);
+        const tr = tracks.get(tid);
+        let app = tr.app || null;
+        if (needApp && (!app || now - (tr.appAt || 0) > CONFIG.appRefreshMs)) {
+          app = extractAppearance(p);
+          tr.app = app;
+          tr.appAt = now;
+        }
+        return {
+          ...p,
+          parts: getBodyParts(p),
+          app: app || { regions: {}, dom: {}, ratios: null },
+          tid,
+          rawBest: 0
+        };
+      });
 
-      // Run MobileNet embedding on at most 1 track per tick (keeps FPS smooth on mobile)
-      if (reidReady && candidates.length > 0 && enriched.length > 0 && mode !== 'scan') {
+      // Run MobileNet embedding on at most 1 track per tick (skip already strongly locked tracks for speed)
+      if (reidReady && needApp && candidates.length > 0 && enriched.length > 0 && detMs < 95) {
         let pick = null, oldest = Infinity;
         for (const p of enriched) {
           const tr = tracks.get(p.tid);
           const age = now - (tr.embAt || 0);
-          if ((!tr.emb || age > CONFIG.embRefreshMs) && tr.embAt < oldest) {
-            oldest = tr.embAt;
+          const minAge = (tr.assignedId && tr.conf >= 0.72) ? CONFIG.embRefreshMs * 1.8 : CONFIG.embRefreshMs;
+          if ((!tr.emb || age > minAge) && (tr.embAt || 0) < oldest) {
+            oldest = tr.embAt || 0;
             pick = p;
           }
         }
@@ -1536,7 +1550,7 @@ async function detectLoop() {
       console.warn('detect error', e);
     }
   }
-  setTimeout(detectLoop, mode === 'scan' ? 40 : 32);
+  setTimeout(detectLoop, mode === 'scan' ? 16 : 4);
 }
 
 /* =========================
@@ -1745,15 +1759,13 @@ function aimed() {
 }
 
 function box(x, y, w, h, c, r = 3) {
-  const m = g.createLinearGradient(x, 0, x + w, 0);
-  m.addColorStop(0, '#0c0e10');
-  m.addColorStop(0.4, c);
-  m.addColorStop(1, '#14171a');
-  g.fillStyle = m;
+  g.fillStyle = c;
   g.beginPath();
   if (g.roundRect) g.roundRect(x, y, w, h, r);
   else g.rect(x, y, w, h);
   g.fill();
+  g.fillStyle = 'rgba(255,255,255,.07)';
+  g.fillRect(x, y, Math.max(2, w * 0.28), h);
 }
 
 function drawShells() {
@@ -1780,18 +1792,19 @@ function drawShells() {
 
 function drawGun(w, h) {
   const isLand = w > h;
-  // Much higher, closer tactical rifle presence scaled cleanly for vertical and horizontal screens
-  const s = isLand ? Math.min(w / 760, h / 370) * 0.94 : Math.min(w / 340, h / 650) * 1.06;
+  // Sleek, compact first-person rifle size that leaves the target view wide open
+  const s = isLand
+    ? Math.min(w / 960, h / 480) * 0.56
+    : Math.min(w / 440, h / 820) * 0.62;
   const now = Date.now();
   const t = reloading ? Math.min(1, (now - reloadAt) / CONFIG.reloadMs) : 0;
   const dip = Math.sin(t * Math.PI);
-  const breatheX = Math.sin(now * 0.0022) * 3.5 * s;
-  const breatheY = Math.cos(now * 0.0044) * 2.5 * s;
+  const breatheX = Math.sin(now * 0.0022) * 3 * s;
+  const breatheY = Math.cos(now * 0.0044) * 2 * s;
 
-  // Raised baseline so rifle sits prominently in lower-right sightline instead of hiding off-bottom
-  const baseX = isLand ? w * 0.67 : w * 0.69;
-  const baseY = isLand ? h * 0.94 : h * 0.89;
-  const kickScale = 1 + recoil.z * 0.11;
+  const baseX = isLand ? w * 0.77 : w * 0.76;
+  const baseY = isLand ? h * 0.96 : h * 0.93;
+  const kickScale = 1 + recoil.z * 0.09;
 
   g.save();
   g.translate(
@@ -1799,7 +1812,7 @@ function drawGun(w, h) {
     baseY + breatheY + recoil.y * s + dip * 72 * s
   );
   g.scale(s * kickScale, s * kickScale);
-  g.rotate((isLand ? -0.34 : -0.30) + recoil.rot + dip * 0.44);
+  g.rotate((isLand ? -0.34 : -0.31) + recoil.rot + dip * 0.44);
 
   // Rear stock & buffer tube
   box(-32, -48, 68, 145, '#25262d', 10);
@@ -1828,14 +1841,12 @@ function drawGun(w, h) {
 
   // Free-float handguard & vented barrel shroud
   box(-30, -338, 60, 146, '#32343e', 5);
-  for (let y = -322; y < -208; y += 22) {
+  for (let y = -322; y < -208; y += 28) {
     box(-19, y, 38, 8, '#0c0c10', 2);
   }
   // Top Picatinny rail highlight
-  for (let y = -332; y < -196; y += 14) {
-    g.fillStyle = 'rgba(255,255,255,.26)';
-    g.fillRect(-7, y, 14, 3);
-  }
+  g.fillStyle = 'rgba(255,255,255,.24)';
+  for (let y = -332; y < -196; y += 20) g.fillRect(-7, y, 14, 3);
 
   // Heavy barrel + tactical suppressor / muzzle brake
   box(-10, -396, 20, 62, '#52525b', 3);
@@ -1845,24 +1856,25 @@ function drawGun(w, h) {
   g.fillStyle = '#ff173a';
   g.fillRect(-16, -400, 32, 2.5);
 
-  // Holographic sight housing + glowing red optic lens & reticle
+  // Holographic sight housing + fast layered red optic reticle (no slow shadowBlur)
   box(-22, -182, 44, 62, '#14151a', 12);
   g.strokeStyle = 'rgba(255,255,255,.45)';
   g.lineWidth = 1.6;
   g.strokeRect(-14, -172, 28, 36);
-  g.save();
-  g.shadowColor = '#ff173a';
-  g.shadowBlur = 12;
+  g.strokeStyle = 'rgba(255,23,58,.38)';
+  g.lineWidth = 5;
+  g.beginPath();
+  g.arc(0, -154, 7.5, 0, Math.PI * 2);
+  g.stroke();
   g.strokeStyle = '#ff173a';
   g.lineWidth = 1.8;
   g.beginPath();
-  g.arc(0, -154, 7, 0, Math.PI * 2);
+  g.arc(0, -154, 7.5, 0, Math.PI * 2);
   g.stroke();
   g.fillStyle = '#ffffff';
   g.beginPath();
-  g.arc(0, -154, 2.3, 0, Math.PI * 2);
+  g.arc(0, -154, 2.4, 0, Math.PI * 2);
   g.fill();
-  g.restore();
 
   // Front iron post
   box(-11, -330, 22, 12, '#18181d', 2);
@@ -1959,24 +1971,39 @@ function drawSkeleton(p, ox, oy, s, vw, mirrored, color, alpha = 1) {
   g.restore();
 }
 
-function drawBrackets(X, Y, W, H, col) {
+function drawBrackets(X, Y, W, H, col, glow = false) {
   const L = Math.min(20, W * 0.25, H * 0.16);
-  g.strokeStyle = col;
-  g.lineWidth = 2.5;
   g.beginPath();
   g.moveTo(X, Y + L); g.lineTo(X, Y); g.lineTo(X + L, Y);
   g.moveTo(X + W - L, Y); g.lineTo(X + W, Y); g.lineTo(X + W, Y + L);
   g.moveTo(X, Y + H - L); g.lineTo(X, Y + H); g.lineTo(X + L, Y + H);
   g.moveTo(X + W - L, Y + H); g.lineTo(X + W, Y + H); g.lineTo(X + W, Y + H - L);
+  if (glow) {
+    g.save();
+    g.globalAlpha = 0.28;
+    g.strokeStyle = col;
+    g.lineWidth = 7;
+    g.stroke();
+    g.restore();
+  }
+  g.strokeStyle = col;
+  g.lineWidth = 2.4;
   g.stroke();
 }
 
+let lastCamTf = '';
 function drawLoop() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  if (mode === 'lobby') {
+    requestAnimationFrame(drawLoop);
+    return;
+  }
+
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const w = window.innerWidth, h = window.innerHeight;
-  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
-    cv.width = Math.round(w * dpr);
-    cv.height = Math.round(h * dpr);
+  const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
+  if (cv.width !== cw || cv.height !== ch) {
+    cv.width = cw;
+    cv.height = ch;
   }
   g.setTransform(dpr, 0, 0, dpr, 0, 0);
   g.clearRect(0, 0, w, h);
@@ -1984,23 +2011,31 @@ function drawLoop() {
   const vw = cam.videoWidth, vh = cam.videoHeight;
   const mirrored = facing === 'user';
 
-  // Critically-damped multi-axis recoil recovery
-  recoil.x *= 0.72;
-  recoil.y *= 0.72;
-  recoil.z *= 0.74;
-  recoil.rot *= 0.70;
-  recoil.bolt *= 0.65;
-  recoil.camX *= 0.68;
-  recoil.camY *= 0.68;
-  recoil.fov *= 0.74;
-  shotPulse *= 0.78;
+  // Snappy critically-damped multi-axis recoil recovery
+  recoil.x *= 0.62;
+  recoil.y *= 0.62;
+  recoil.z *= 0.64;
+  recoil.rot *= 0.60;
+  recoil.bolt *= 0.56;
+  recoil.camX *= 0.58;
+  recoil.camY *= 0.58;
+  recoil.fov *= 0.64;
+  shotPulse *= 0.70;
+  if (Math.abs(recoil.camX) < 0.08) recoil.camX = 0;
+  if (Math.abs(recoil.camY) < 0.08) recoil.camY = 0;
+  if (recoil.fov < 0.0005) recoil.fov = 0;
 
   const digitalZoom = (mode === 'match' || mode === 'practice') && !hwZoom ? zoomLevel : 1;
+  let tfStr;
   if (mode === 'match' || mode === 'practice') {
     const camScale = digitalZoom * (1.02 + recoil.fov);
-    cam.style.transform = `${mirrored ? 'scaleX(-1) ' : ''}translate(${recoil.camX.toFixed(1)}px, ${recoil.camY.toFixed(1)}px) scale(${camScale.toFixed(4)})`;
+    tfStr = `${mirrored ? 'scaleX(-1) ' : ''}translate(${recoil.camX.toFixed(1)}px, ${recoil.camY.toFixed(1)}px) scale(${camScale.toFixed(3)})`;
   } else {
-    cam.style.transform = mirrored ? 'scaleX(-1)' : '';
+    tfStr = mirrored ? 'scaleX(-1)' : '';
+  }
+  if (tfStr !== lastCamTf) {
+    cam.style.transform = tfStr;
+    lastCamTf = tfStr;
   }
 
   if (vw && vh) {
@@ -2009,18 +2044,12 @@ function drawLoop() {
     const now = Date.now();
 
     if (mode === 'scan') {
-      // Full-body guide frame
       const fw = Math.min(w * 0.68, 280), fh = Math.min(h * 0.66, 500);
       const fx = (w - fw) / 2, fy = Math.max(82, (h - fh) / 2 - 20);
       const subj = findBestScanSubject();
       const ready = Boolean(subj && subj.parts.full);
-      g.save();
-      g.shadowColor = ready ? '#ff173a' : 'rgba(255,255,255,.65)';
-      g.shadowBlur = ready ? 16 : 8;
-      drawBrackets(fx, fy, fw, fh, ready ? '#ff173a' : '#ffffff');
-      g.restore();
+      drawBrackets(fx, fy, fw, fh, ready ? '#ff173a' : '#ffffff', ready);
 
-      // Subtle silhouette guide
       g.save();
       g.strokeStyle = ready ? 'rgba(255,23,58,.6)' : 'rgba(255,255,255,.42)';
       g.lineWidth = 2;
@@ -2052,10 +2081,7 @@ function drawLoop() {
         const col = q ? (q.badgeCol || '#ff173a') : (p.rawBest >= CONFIG.minMatchScore - 0.1 ? '#ff8fa3' : '#71717a');
 
         drawSkeleton(p, ox, oy, s, vw, mirrored, col, q ? 0.96 : 0.5);
-        g.save();
-        if (q) { g.shadowColor = col; g.shadowBlur = 10; }
-        drawBrackets(X, Y, W, H, col);
-        g.restore();
+        drawBrackets(X, Y, W, H, col, Boolean(q));
 
         const labelY = Math.max(Y - 40, mode === 'practice' ? 104 : 68);
         const thrPct = Math.round(CONFIG.minMatchScore * 100);
@@ -2084,78 +2110,78 @@ function drawLoop() {
         }
       }
 
-      // Crosshair with hit-zone feedback & dynamic bloom
+      // Crosshair with fast double-stroke glow (zero shadowBlur lag)
       const target = aimed();
-      const gap = 11 + recoil.z * 28;
-      g.save();
-      g.strokeStyle = target ? '#ff173a' : '#ffffff';
-      g.shadowColor = target ? '#ff173a' : '#ffffff';
-      g.shadowBlur = target ? 14 : 8;
-      g.lineWidth = target ? 2.8 : 2;
+      const gap = 10 + recoil.z * 24;
+      const cx = w / 2, cy = h / 2;
       g.beginPath();
       for (const [a, b] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-        g.moveTo(w / 2 + a * gap, h / 2 + b * gap);
-        g.lineTo(w / 2 + a * (gap + 14), h / 2 + b * (gap + 14));
+        g.moveTo(cx + a * gap, cy + b * gap);
+        g.lineTo(cx + a * (gap + 13), cy + b * (gap + 13));
       }
+      if (target) {
+        g.strokeStyle = 'rgba(255,23,58,.36)';
+        g.lineWidth = 6.5;
+        g.stroke();
+      }
+      g.strokeStyle = target ? '#ff173a' : '#ffffff';
+      g.lineWidth = target ? 2.6 : 2;
       g.stroke();
-      g.restore();
       if (target) {
         g.fillStyle = target.z === 'head' ? '#ffffff' : '#ff3b5c';
         g.font = 'bold 11px sans-serif';
         g.textAlign = 'center';
-        g.fillText(target.z.toUpperCase(), w / 2, h / 2 - gap - 18);
+        g.fillText(target.z.toUpperCase(), cx, cy - gap - 16);
         g.textAlign = 'left';
       }
 
-      // Hitmarker
-      if (now - hitAt < 260) {
-        g.save();
-        g.strokeStyle = '#ff173a';
-        g.shadowColor = '#ffffff';
-        g.shadowBlur = 12;
-        g.lineWidth = 4;
+      // Hitmarker (fast layered stroke)
+      if (now - hitAt < 240) {
         g.beginPath();
         for (const a of [-1, 1]) for (const b of [-1, 1]) {
-          g.moveTo(w / 2 + a * 8, h / 2 + b * 8);
-          g.lineTo(w / 2 + a * 22, h / 2 + b * 22);
+          g.moveTo(cx + a * 8, cy + b * 8);
+          g.lineTo(cx + a * 21, cy + b * 21);
         }
+        g.strokeStyle = 'rgba(255,255,255,.45)';
+        g.lineWidth = 7;
+        g.stroke();
+        g.strokeStyle = '#ff173a';
+        g.lineWidth = 3.2;
         g.stroke();
         g.fillStyle = '#ffffff';
-        g.font = 'bold 14px sans-serif';
-        g.fillText(zoneText, w / 2 + 24, h / 2 - 22);
-        g.restore();
+        g.font = 'bold 13px sans-serif';
+        g.fillText(zoneText, cx + 24, cy - 20);
       }
 
       drawGun(w, h);
       drawShells();
 
       // Subtle firing shock edge flash
-      if (shotPulse > 0.04) {
-        const sg = g.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25, w / 2, h / 2, Math.max(w, h) * 0.72);
-        sg.addColorStop(0, 'rgba(255,255,255,0)');
-        sg.addColorStop(1, `rgba(255,23,58,${(shotPulse * 0.28).toFixed(3)})`);
-        g.fillStyle = sg;
-        g.fillRect(0, 0, w, h);
+      if (shotPulse > 0.05) {
+        g.fillStyle = `rgba(255,23,58,${(shotPulse * 0.14).toFixed(3)})`;
+        g.fillRect(0, 0, w, 12);
+        g.fillRect(0, h - 12, w, 12);
+        g.fillRect(0, 0, 12, h);
+        g.fillRect(w - 12, 0, 12, h);
       }
 
       // Damage vignette
-      if (now - hurtAt < 420) {
-        const m = g.createRadialGradient(w / 2, h / 2, w / 4, w / 2, h / 2, h / 1.5);
+      if (now - hurtAt < 400) {
+        const m = g.createRadialGradient(cx, cy, w / 4, cx, cy, h / 1.5);
         m.addColorStop(0, 'rgba(255,23,58,0)');
-        m.addColorStop(1, 'rgba(255,23,58,.78)');
+        m.addColorStop(1, 'rgba(255,23,58,.75)');
         g.fillStyle = m;
         g.fillRect(0, 0, w, h);
       }
 
-      // Ammo counter (adjusts cleanly for horizontal landscape screens)
-      g.fillStyle = '#fff';
+      // Fast crisp ammo counter (no slow shadowBlur)
+      const ammoY = (w > h && h < 560) ? h - 62 : h - 42;
       g.font = 'bold 22px "Chakra Petch", sans-serif';
       g.textAlign = 'center';
-      g.shadowColor = reloading ? '#ff173a' : 'rgba(255,255,255,.75)';
-      g.shadowBlur = 12;
-      const ammoY = (w > h && h < 560) ? h - 62 : h - 42;
-      g.fillText(reloading ? 'RELOADING…' : `${ammo} / ${CONFIG.mag}`, w / 2, ammoY);
-      g.shadowBlur = 0;
+      g.fillStyle = '#000';
+      g.fillText(reloading ? 'RELOADING…' : `${ammo} / ${CONFIG.mag}`, cx + 1, ammoY + 1);
+      g.fillStyle = reloading ? '#ff3b5c' : '#ffffff';
+      g.fillText(reloading ? 'RELOADING…' : `${ammo} / ${CONFIG.mag}`, cx, ammoY);
       g.textAlign = 'left';
     }
   }
@@ -2302,12 +2328,12 @@ function fire() {
 
   // Eject spinning brass shell casing from receiver port
   const w = window.innerWidth, h = window.innerHeight, isLand = w > h;
-  if (shells.length < 18) {
+  if (shells.length < 12) {
     shells.push({
-      x: (isLand ? w * 0.67 : w * 0.69) + 18,
-      y: (isLand ? h * 0.80 : h * 0.72),
-      vx: 4.5 + Math.random() * 3.8,
-      vy: -(6.5 + Math.random() * 3.5),
+      x: (isLand ? w * 0.77 : w * 0.76) + 12,
+      y: (isLand ? h * 0.87 : h * 0.82),
+      vx: 3.8 + Math.random() * 3.0,
+      vy: -(5.4 + Math.random() * 2.8),
       ang: Math.random() * Math.PI,
       spin: 0.28 + Math.random() * 0.22,
       life: 1
