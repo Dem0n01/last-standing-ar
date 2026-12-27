@@ -268,6 +268,49 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 16px rgba(255,
 .tuneHead{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;color:#fff}
 .tuneMeta{font-size:11px;color:#a1a1aa;text-align:center}
 
+/* Tactical utility bar: Torch / Night Vision / Scope Zoom / Orientation */
+#tacBar{
+  position:fixed;z-index:6;left:12px;bottom:calc(env(safe-area-inset-bottom) + 126px);
+  display:flex;flex-wrap:wrap;gap:6px;pointer-events:auto;max-width:72vw;
+}
+#tacBar button{
+  font-size:10px;padding:6px 10px;border-radius:99px;letter-spacing:.5px;
+  background:rgba(7,7,10,.86);color:#fff;border:1px solid rgba(255,255,255,.28);box-shadow:none;
+}
+#tacBar button.active{
+  background:rgba(255,23,58,.32);border-color:#fff;color:#fff;
+  box-shadow:0 0 14px rgba(255,23,58,.75),0 0 8px rgba(255,255,255,.35);
+}
+#tacBar button.nv-on{
+  background:rgba(255,255,255,.2);border-color:#fff;color:#fff;
+  box-shadow:0 0 16px rgba(255,255,255,.65);
+}
+#cam.nv{filter:brightness(1.85) contrast(1.38) saturate(1.12)}
+#screenFlash{
+  position:fixed;inset:0;z-index:19;pointer-events:none;
+  border:22px solid rgba(255,255,255,.92);
+  box-shadow:inset 0 0 90px rgba(255,255,255,.82);
+}
+
+/* Horizontal (Landscape) layout optimizations */
+@media (orientation: landscape) and (max-height: 560px) {
+  #top{padding-top:6px;align-items:center}
+  .bar{width:170px;height:8px}
+  #me,#left{font-size:13px}
+  #foes{top:calc(env(safe-area-inset-top) + 46px);right:10px;width:auto;max-width:none;flex-direction:row;gap:6px}
+  #foes div{width:88px}
+  #foes video{height:52px;max-height:52px}
+  #fire,#rel{bottom:calc(env(safe-area-inset-bottom) + 12px);width:80px;height:80px;font-size:13px}
+  #fire{right:20px}
+  #rel{left:20px}
+  #practiceBar{top:calc(env(safe-area-inset-top) + 44px);left:12px;max-width:60vw}
+  #tacBar{left:112px;bottom:calc(env(safe-area-inset-bottom) + 18px);max-width:calc(100vw - 230px)}
+  #tunePanel{bottom:calc(env(safe-area-inset-bottom) + 20px);padding:10px 12px}
+  #scanBottom{flex-direction:row;align-items:center;gap:12px}
+  #scanBottom .row{flex:0 0 240px}
+  #scanChips{margin-top:4px}
+}
+
 .hide{display:none!important}
 </style>
 </head>
@@ -298,10 +341,19 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 16px rgba(255,
   <button id="pracFlip">Flip Cam</button>
 </div>
 
+<div id="screenFlash" class="hide"></div>
+
+<div id="tacBar" class="hide">
+  <button id="torchBtn">Light Off</button>
+  <button id="nvBtn">NV Off</button>
+  <button id="zoomBtn">1.0x Zoom</button>
+  <button id="orientBtn">Auto View</button>
+</div>
+
 <div id="tunePanel" class="hide">
   <div class="tuneHead">
     <span>Re-ID Match Threshold</span>
-    <span id="tuneVal" style="color:var(--c)">48%</span>
+    <span id="tuneVal" style="color:var(--red-hi);text-shadow:0 0 8px rgba(255,23,58,.6)">48%</span>
   </div>
   <input id="tuneSlider" type="range" min="32" max="78" step="1" value="48">
   <div class="row">
@@ -325,9 +377,12 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 16px rgba(255,
 <div id="scanner" class="hide">
   <div>
     <div id="scanTop">
-      <button id="scanCancel" class="alt" style="padding:10px 14px">Back</button>
-      <b style="text-shadow:0 2px 6px #000">Full-Body Scan</b>
-      <button id="scanFlip" class="alt" style="padding:10px 14px">Flip Cam</button>
+      <button id="scanCancel" class="alt" style="padding:10px 12px;font-size:12px">Back</button>
+      <b style="text-shadow:0 2px 6px #000;font-size:14px">Full-Body Scan</b>
+      <div style="display:flex;gap:6px">
+        <button id="scanLight" class="alt" style="padding:10px 10px;font-size:11px">Light</button>
+        <button id="scanFlip" class="alt" style="padding:10px 10px;font-size:11px">Flip</button>
+      </div>
     </div>
     <div id="scanChips">
       <span class="chip" id="chHead">Head</span>
@@ -501,14 +556,15 @@ const CONFIG = {
   hp: 100,
   damage: { head: 32, body: 14, limb: 7 },
   mag: 30,
-  reloadMs: 2200,
-  fireGapMs: 130,
-  minPoseScore: 0.25,
-  minKpScore: 0.25,
+  reloadMs: 2100,
+  fireGapMs: 125,
+  minPoseScore: 0.18,
+  minKpScore: 0.18,
+  multiPoseMaxDim: 384,
   minMatchScore: savedThresh,
   hysteresisBonus: 0.08,
-  trackTtlMs: 2200,
-  embRefreshMs: 1400,
+  trackTtlMs: 2400,
+  embRefreshMs: 1500,
   maxPlayers: 4
 };
 
@@ -531,7 +587,7 @@ const $ = id => document.getElementById(id);
 const cv = $('cv'), g = cv.getContext('2d');
 const cam = $('cam');
 
-// Offscreen canvases for color histograms & MobileNet crop
+// Offscreen canvases for color histograms, MobileNet crop, & zoomed inference
 const histCv = document.createElement('canvas');
 const histCtx = histCv.getContext('2d', { willReadFrequently: true });
 histCv.width = histCv.height = 16;
@@ -544,6 +600,9 @@ const thumbCv = document.createElement('canvas');
 const thumbCtx = thumbCv.getContext('2d');
 thumbCv.width = 64;
 thumbCv.height = 96;
+
+const detectCv = document.createElement('canvas');
+const detectCtx = detectCv.getContext('2d');
 
 // App state
 let stream = null, facing = 'environment';
@@ -559,9 +618,18 @@ let myProfile = null; // { regions, ratios, emb, dom, thumb, hasEmb }
 let players = [];
 const conns = {}, called = new Set();
 let ammo = 0, reloading = false, reloadAt = 0, live = false, playing = false;
-let lastShot = 0, flash = 0, rc = 0, hitAt = 0, hurtAt = 0, zoneText = '', shownHp = 100;
+let lastShot = 0, flash = 0, shotPulse = 0, hitAt = 0, hurtAt = 0, zoneText = '', shownHp = 100;
 let held = null, timers = [], scanTimer = null, scanCountdown = 0, capturing = false;
-let audio = null;
+let audio = null, audioBus = null, shotNoiseBuf = null;
+
+// Tactical night / range / orientation controls
+let torchOn = false, nvOn = false, zoomLevel = 1, hwZoom = false, hwTorch = false;
+let orientPref = 'auto'; // 'auto' | 'portrait' | 'landscape'
+const ZOOM_STEPS = [1, 1.5, 2];
+
+// Multi-axis spring recoil & brass shell casings
+const recoil = { x: 0, y: 0, z: 0, rot: 0, bolt: 0, camX: 0, camY: 0, fov: 0 };
+const shells = [];
 
 // Live detections & Re-ID tracking memory
 let seen = [], seenAt = 0;
@@ -572,43 +640,210 @@ const say = t => $('status').textContent = t;
 const mine = () => peer && players.find(p => p.id === peer.id);
 
 /* =========================
-   AUDIO HELPERS
+   AUDIO HELPERS (REALISTIC RIFLE SYNTH)
 ========================= */
 function ensureAudio() {
   if (!audio) {
     const AC = window.AudioContext || window.webkitAudioContext;
-    if (AC) audio = new AC();
+    if (AC) {
+      audio = new AC();
+      // Master compressor so layered gunshot punch stays loud and crisp without clipping
+      const comp = audio.createDynamicsCompressor();
+      comp.threshold.value = -10;
+      comp.knee.value = 12;
+      comp.ratio.value = 6;
+      comp.attack.value = 0.002;
+      comp.release.value = 0.14;
+      const master = audio.createGain();
+      master.gain.value = 0.95;
+      comp.connect(master).connect(audio.destination);
+      audioBus = comp;
+      // Pre-generate 0.6s white noise buffer for zero-GC rapid fire
+      const len = Math.max(1, (audio.sampleRate * 0.6) | 0);
+      shotNoiseBuf = audio.createBuffer(1, len, audio.sampleRate);
+      const ch = shotNoiseBuf.getChannelData(0);
+      for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+    }
   }
   if (audio && audio.state === 'suspended') {
     audio.resume().catch(() => {});
   }
 }
-function beep(freq, dur = 0.08) {
+
+function beep(freq, dur = 0.08, type = 'triangle', vol = 0.08) {
   if (!audio) return;
   try {
-    const o = audio.createOscillator(), v = audio.createGain();
-    o.frequency.value = freq; o.type = 'square'; v.gain.value = 0.07;
-    o.connect(v).connect(audio.destination);
-    o.start(); o.stop(audio.currentTime + dur);
+    const o = audio.createOscillator(), v = audio.createGain(), t = audio.currentTime;
+    o.frequency.setValueAtTime(freq, t);
+    o.type = type;
+    v.gain.setValueAtTime(vol, t);
+    v.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(v).connect(audioBus || audio.destination);
+    o.start(t);
+    o.stop(t + dur + 0.01);
   } catch {}
 }
-function noise(dur, freq, vol, at = 0) {
-  if (!audio) return;
+
+function noiseBurst(dur, filterType, startFreq, endFreq, vol, delay = 0, q = 1) {
+  if (!audio || !shotNoiseBuf) return;
   try {
-    const n = Math.max(1, (audio.sampleRate * dur) | 0);
-    const b = audio.createBuffer(1, n, audio.sampleRate), d = b.getChannelData(0);
-    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
-    const src = audio.createBufferSource(), f = audio.createBiquadFilter(), a = audio.createGain();
-    src.buffer = b; f.type = 'lowpass'; f.frequency.value = freq; a.gain.value = vol;
-    src.connect(f).connect(a).connect(audio.destination);
-    src.start(audio.currentTime + at);
+    const t0 = audio.currentTime + delay;
+    const src = audio.createBufferSource();
+    src.buffer = shotNoiseBuf;
+    const f = audio.createBiquadFilter();
+    f.type = filterType;
+    f.Q.value = q;
+    f.frequency.setValueAtTime(startFreq, t0);
+    if (endFreq && endFreq !== startFreq) {
+      f.frequency.exponentialRampToValueAtTime(Math.max(40, endFreq), t0 + dur);
+    }
+    const gNode = audio.createGain();
+    gNode.gain.setValueAtTime(0.0001, t0);
+    gNode.gain.linearRampToValueAtTime(vol, t0 + 0.002);
+    gNode.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
+    src.connect(f).connect(gNode).connect(audioBus || audio.destination);
+    src.start(t0);
+    src.stop(t0 + dur + 0.02);
   } catch {}
 }
-const sfxShot = () => { noise(0.24, 2600, 0.65); noise(0.45, 500, 0.85); noise(0.04, 9000, 0.35); };
+
+function sfxShot() {
+  if (!audio || !shotNoiseBuf) return;
+  const jitter = 0.95 + Math.random() * 0.1;
+  const t0 = audio.currentTime;
+  try {
+    // 1. Sub-bass chest punch (pitch-dropping body thump)
+    const sub = audio.createOscillator(), subG = audio.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(195 * jitter, t0);
+    sub.frequency.exponentialRampToValueAtTime(42, t0 + 0.075);
+    subG.gain.setValueAtTime(0.85, t0);
+    subG.gain.exponentialRampToValueAtTime(0.001, t0 + 0.09);
+    sub.connect(subG).connect(audioBus || audio.destination);
+    sub.start(t0);
+    sub.stop(t0 + 0.1);
+  } catch {}
+  // 2. Supersonic transient crack (sharp mid-high snap)
+  noiseBurst(0.032, 'highpass', 2400 * jitter, 1400, 0.92, 0, 0.8);
+  noiseBurst(0.048, 'bandpass', 4100 * jitter, 2000, 0.72, 0, 1.4);
+  // 3. Muzzle blast body (punchy sweeping roar)
+  noiseBurst(0.18, 'lowpass', 1950 * jitter, 240, 0.95, 0.003, 0.7);
+  // 4. Metallic bolt carrier cycle clack
+  noiseBurst(0.022, 'bandpass', 3000 * jitter, 1800, 0.34, 0.032, 3.2);
+  // 5. Outdoor echo / tail
+  noiseBurst(0.38, 'bandpass', 620 * jitter, 180, 0.24, 0.045, 0.9);
+}
+
+function sfxReload() {
+  // Mag out -> pause -> mag slam -> bolt rack
+  noiseBurst(0.07, 'bandpass', 2400, 900, 0.35, 0.02, 2.2);
+  noiseBurst(0.05, 'bandpass', 1500, 700, 0.28, 0.22, 1.6);
+  noiseBurst(0.09, 'bandpass', 2600, 1100, 0.45, 1.02, 2.0);
+  noiseBurst(0.045, 'highpass', 2800, 1600, 0.36, 1.62, 1.2);
+  noiseBurst(0.055, 'bandpass', 3600, 1900, 0.42, 1.72, 2.5);
+}
+
+function sfxHitConfirm(isHead) {
+  if (isHead) {
+    beep(1320, 0.055, 'triangle', 0.12);
+    setTimeout(() => beep(1760, 0.075, 'sine', 0.11), 35);
+  } else {
+    beep(740, 0.04, 'triangle', 0.08);
+  }
+}
 
 /* =========================
-   CAMERA & MODEL LOADING
+   CAMERA, FLASHLIGHT, ZOOM & MODEL LOADING
 ========================= */
+function getVideoTrack() {
+  return stream ? stream.getVideoTracks()[0] : null;
+}
+
+function updateTacUI() {
+  const tb = $('torchBtn'), nb = $('nvBtn'), zb = $('zoomBtn'), sb = $('scanLight');
+  if (tb) {
+    tb.textContent = torchOn ? (hwTorch ? 'Torch ON' : 'Fill ON') : 'Light Off';
+    tb.classList.toggle('active', torchOn);
+  }
+  if (sb) {
+    sb.textContent = torchOn ? 'Light ON' : 'Light';
+    sb.classList.toggle('active', torchOn);
+  }
+  if (nb) {
+    nb.textContent = nvOn ? 'NV ON' : 'NV Off';
+    nb.classList.toggle('nv-on', nvOn);
+  }
+  if (zb) {
+    zb.textContent = zoomLevel.toFixed(1) + 'x Zoom';
+    zb.classList.toggle('active', zoomLevel > 1);
+  }
+  cam.classList.toggle('nv', nvOn);
+  $('screenFlash').classList.toggle('hide', !(torchOn && !hwTorch && (mode === 'scan' || mode === 'match' || mode === 'practice')));
+}
+
+function inspectTrackCaps() {
+  const tr = getVideoTrack();
+  hwTorch = false;
+  hwZoom = false;
+  if (!tr || !tr.getCapabilities) return;
+  try {
+    const caps = tr.getCapabilities();
+    hwTorch = Boolean(caps && caps.torch);
+    hwZoom = Boolean(caps && caps.zoom && caps.zoom.max >= 1.5);
+  } catch {}
+}
+
+async function applyTorch(on) {
+  torchOn = Boolean(on);
+  const tr = getVideoTrack();
+  if (tr && hwTorch && facing === 'environment') {
+    try {
+      await tr.applyConstraints({ advanced: [{ torch: torchOn }] });
+    } catch (e) {
+      console.warn('Torch unavailable:', e);
+      hwTorch = false;
+    }
+  }
+  updateTacUI();
+}
+
+async function applyZoom(nextZoom) {
+  zoomLevel = nextZoom;
+  const tr = getVideoTrack();
+  if (tr && hwZoom) {
+    try {
+      const caps = tr.getCapabilities();
+      const target = clamp(nextZoom, caps.zoom.min || 1, caps.zoom.max || nextZoom);
+      await tr.applyConstraints({ advanced: [{ zoom: target }] });
+    } catch {
+      hwZoom = false;
+    }
+  }
+  updateTacUI();
+}
+
+async function cycleOrientation() {
+  const order = ['auto', 'portrait', 'landscape'];
+  orientPref = order[(order.indexOf(orientPref) + 1) % order.length];
+  const btn = $('orientBtn');
+  try {
+    if (orientPref === 'auto') {
+      if (screen.orientation && screen.orientation.unlock) screen.orientation.unlock();
+      btn.textContent = 'Auto View';
+      btn.classList.remove('active');
+    } else {
+      if (screen.orientation && screen.orientation.lock) {
+        await screen.orientation.lock(orientPref === 'landscape' ? 'landscape' : 'portrait');
+      }
+      btn.textContent = orientPref === 'landscape' ? 'Horiz View' : 'Vert View';
+      btn.classList.add('active');
+    }
+  } catch {
+    btn.textContent = orientPref === 'landscape' ? 'Horiz (rotate)' : orientPref === 'portrait' ? 'Vert (rotate)' : 'Auto View';
+    btn.classList.toggle('active', orientPref !== 'auto');
+  }
+}
+
 async function startCamera(nextFacing = facing) {
   if (stream && facing === nextFacing && stream.active) return;
   if (stream) {
@@ -617,16 +852,35 @@ async function startCamera(nextFacing = facing) {
   }
   facing = nextFacing;
   say('Allow camera access…');
-  stream = await navigator.mediaDevices.getUserMedia({
-    video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
-    audio: false
-  });
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        facingMode: facing,
+        width: { ideal: 1280, min: 480 },
+        height: { ideal: 720, min: 360 }
+      },
+      audio: false
+    });
+  } catch {
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: facing, width: { ideal: 640 } },
+      audio: false
+    });
+  }
   cam.srcObject = stream;
   cam.classList.toggle('mirror', facing === 'user');
   await cam.play();
+  inspectTrackCaps();
+  if (torchOn && hwTorch && facing === 'environment') {
+    applyTorch(true).catch(() => {});
+  }
+  if (zoomLevel > 1) {
+    applyZoom(zoomLevel).catch(() => {});
+  }
+  updateTacUI();
   // Push updated stream to active WebRTC calls when switching back to rear cam
-  const newTrack = stream.getVideoTracks()[0];
-  if (peer && peer.connections) {
+  const newTrack = getVideoTrack();
+  if (newTrack && peer && peer.connections) {
     Object.values(peer.connections).flat().forEach(c => {
       if (c && c.peerConnection) {
         c.peerConnection.getSenders().forEach(s => {
@@ -650,7 +904,7 @@ async function ensureModels() {
           trackerType: poseDetection.TrackerType.BoundingBox,
           enableSmoothing: true,
           minPoseScore: CONFIG.minPoseScore,
-          multiPoseMaxDimension: 256
+          multiPoseMaxDimension: CONFIG.multiPoseMaxDim
         }
       );
       usingPose = true;
@@ -821,12 +1075,12 @@ function hitZone(p, cx, cy) {
 
   const sc = bodyScale(p);
 
-  // 1. Head circle
+  // 1. Head circle (minimum radius floor for distant targets)
   const headPts = KP_HEAD.filter(i => kpOk(k, i)).map(i => k[i]);
   if (headPts.length) {
     const hx = headPts.reduce((a,q) => a + q.x, 0) / headPts.length;
     const hy = headPts.reduce((a,q) => a + q.y, 0) / headPts.length;
-    const hr = sc * 0.42;
+    const hr = Math.max(12, sc * 0.44);
     if (Math.hypot(cx - hx, cy - hy) <= hr) return 'head';
   }
 
@@ -835,7 +1089,7 @@ function hitZone(p, cx, cy) {
     const poly = [k[5], k[6], k[12], k[11]];
     if (pointInPoly(cx, cy, poly)) return 'body';
     // Small cushion around torso edges
-    const pad = sc * 0.14;
+    const pad = Math.max(7, sc * 0.16);
     if (
       distToSegment(cx, cy, k[5].x, k[5].y, k[11].x, k[11].y) <= pad ||
       distToSegment(cx, cy, k[6].x, k[6].y, k[12].x, k[12].y) <= pad ||
@@ -846,14 +1100,14 @@ function hitZone(p, cx, cy) {
     const tPts = KP_TORSO.filter(i => kpOk(k, i)).map(i => k[i]);
     if (tPts.length >= 2) {
       const xs = tPts.map(q => q.x), ys = tPts.map(q => q.y);
-      const pad = sc * 0.15;
+      const pad = Math.max(8, sc * 0.16);
       if (cx >= Math.min(...xs) - pad && cx <= Math.max(...xs) + pad &&
           cy >= Math.min(...ys) - pad && cy <= Math.max(...ys) + pad) return 'body';
     }
   }
 
   // 3. Arm & leg bone capsules
-  const limbRad = sc * 0.24;
+  const limbRad = Math.max(9, sc * 0.25);
   for (const [a, b] of LIMB_BONES) {
     if (kpOk(k, a) && kpOk(k, b)) {
       if (distToSegment(cx, cy, k[a].x, k[a].y, k[b].x, k[b].y) <= limbRad) return 'limb';
@@ -1089,25 +1343,52 @@ function getOrAssignTrack(p, now) {
 async function detectPeople() {
   const vw = cam.videoWidth, vh = cam.videoHeight;
   if (!vw || !vh) return [];
+
+  // Build inference source: apply digital ROI zoom (if hardware zoom unavailable) & NV gain boost
+  const useDigitalZoom = zoomLevel > 1 && !hwZoom && mode !== 'scan';
+  let src = cam;
+  let rx = 0, ry = 0, rw = vw, rh = vh, sx = 1, sy = 1;
+  if (useDigitalZoom || nvOn) {
+    if (useDigitalZoom) {
+      rw = vw / zoomLevel;
+      rh = vh / zoomLevel;
+      rx = (vw - rw) / 2;
+      ry = (vh - rh) / 2;
+    }
+    const maxW = 640;
+    const dw = Math.min(maxW, Math.round(rw));
+    const dh = Math.max(120, Math.round(rh * (dw / rw)));
+    if (detectCv.width !== dw || detectCv.height !== dh) {
+      detectCv.width = dw;
+      detectCv.height = dh;
+    }
+    detectCtx.filter = nvOn ? 'brightness(1.9) contrast(1.4)' : 'none';
+    detectCtx.drawImage(cam, rx, ry, rw, rh, 0, 0, dw, dh);
+    detectCtx.filter = 'none';
+    src = detectCv;
+    sx = rw / dw;
+    sy = rh / dh;
+  }
+
   if (!usingPose && cocoModel) {
-    const preds = await cocoModel.detect(cam, 5, 0.42);
+    const preds = await cocoModel.detect(src, 6, 0.32);
     return preds.filter(p => p.class === 'person').map(p => ({
-      bbox: clampRect(p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3], vw, vh),
+      bbox: clampRect(rx + p.bbox[0] * sx, ry + p.bbox[1] * sy, p.bbox[2] * sx, p.bbox[3] * sy, vw, vh),
       k: null,
       rawId: null
     }));
   }
   if (!poseModel) return [];
-  const poses = await poseModel.estimatePoses(cam);
+  const poses = await poseModel.estimatePoses(src);
   const out = [];
   for (const pose of poses) {
-    const k = pose.keypoints;
+    const k = pose.keypoints.map(q => ({ x: rx + q.x * sx, y: ry + q.y * sy, score: q.score }));
     const ok = k.filter(q => q.score >= CONFIG.minKpScore);
-    if (ok.length < 4) continue;
+    if (ok.length < 3) continue;
     const xs = ok.map(q => q.x), ys = ok.map(q => q.y);
     const minX = Math.min(...xs), maxX = Math.max(...xs);
     const minY = Math.min(...ys), maxY = Math.max(...ys);
-    const w = Math.max(20, maxX - minX), h = Math.max(30, maxY - minY);
+    const w = Math.max(14, maxX - minX), h = Math.max(24, maxY - minY);
     out.push({
       k,
       rawId: pose.id,
@@ -1318,6 +1599,7 @@ function closeScanner() {
   $('scanner').classList.add('hide');
   $('lobby').classList.remove('hide');
   mode = 'lobby';
+  updateTacUI();
 }
 
 function startAutoScan() {
@@ -1474,45 +1756,146 @@ function box(x, y, w, h, c, r = 3) {
   g.fill();
 }
 
+function drawShells() {
+  if (!shells.length) return;
+  for (let i = shells.length - 1; i >= 0; i--) {
+    const sh = shells[i];
+    sh.x += sh.vx;
+    sh.y += sh.vy;
+    sh.vy += 0.55;
+    sh.ang += sh.spin;
+    sh.life -= 0.03;
+    if (sh.life <= 0) { shells.splice(i, 1); continue; }
+    g.save();
+    g.globalAlpha = Math.max(0, Math.min(1, sh.life * 1.4));
+    g.translate(sh.x, sh.y);
+    g.rotate(sh.ang);
+    g.fillStyle = '#e5b869';
+    g.fillRect(-5, -2.2, 10, 4.4);
+    g.fillStyle = '#fff5cc';
+    g.fillRect(-4, -1.6, 8, 1.3);
+    g.restore();
+  }
+}
+
 function drawGun(w, h) {
-  const s = Math.min(w / 390, h / 720);
-  const t = reloading ? Math.min(1, (Date.now() - reloadAt) / CONFIG.reloadMs) : 0;
+  const isLand = w > h;
+  // Much higher, closer tactical rifle presence scaled cleanly for vertical and horizontal screens
+  const s = isLand ? Math.min(w / 760, h / 370) * 0.94 : Math.min(w / 340, h / 650) * 1.06;
+  const now = Date.now();
+  const t = reloading ? Math.min(1, (now - reloadAt) / CONFIG.reloadMs) : 0;
   const dip = Math.sin(t * Math.PI);
+  const breatheX = Math.sin(now * 0.0022) * 3.5 * s;
+  const breatheY = Math.cos(now * 0.0044) * 2.5 * s;
+
+  // Raised baseline so rifle sits prominently in lower-right sightline instead of hiding off-bottom
+  const baseX = isLand ? w * 0.67 : w * 0.69;
+  const baseY = isLand ? h * 0.94 : h * 0.89;
+  const kickScale = 1 + recoil.z * 0.11;
+
   g.save();
-  g.translate(w * 0.74, h + 10 + rc * 34 * s + dip * 90 * s);
-  g.scale(s, s);
-  g.rotate(-0.42 + rc * 0.09 + dip * 0.5);
-  box(-30, -60, 66, 130, '#3a3f45', 12);
-  box(-34, -190, 68, 140, '#4a5058', 6);
-  if (!(t > 0.2 && t < 0.7)) box(-66, -170, 40, 96, '#343a40', 8);
-  box(18, -112, 34, 76, '#2b2f34', 10);
-  box(-27, -310, 54, 124, '#454b52', 5);
-  for (let y = -296; y < -200; y += 20) box(-17, y, 34, 8, '#15181b');
-  box(-9, -372, 18, 66, '#6b737c');
-  box(-15, -396, 30, 28, '#2f343a');
-  box(-13, -238, 26, 16, '#22262a');
-  box(-19, -176, 38, 54, '#1d2024', 14);
-  g.fillStyle = '#ff3b30';
-  g.fillRect(-2, -152, 4, 4);
-  box(14, -100, 56, 52, '#6e5540', 18);
-  box(-46, -274, 40, 54, '#6e5540', 16);
-  box(40, -70, 64, 170, '#18181d', 20);
-  box(-92, -250, 54, 330, '#18181d', 22);
-  if (Date.now() < flash) {
-    g.translate(0, -408);
+  g.translate(
+    baseX + breatheX + recoil.x * s,
+    baseY + breatheY + recoil.y * s + dip * 72 * s
+  );
+  g.scale(s * kickScale, s * kickScale);
+  g.rotate((isLand ? -0.34 : -0.30) + recoil.rot + dip * 0.44);
+
+  // Rear stock & buffer tube
+  box(-32, -48, 68, 145, '#25262d', 10);
+  g.fillStyle = 'rgba(255,255,255,.16)';
+  g.fillRect(-26, -42, 3, 128);
+
+  // Lower & upper receiver
+  box(-38, -196, 76, 152, '#2d2f38', 6);
+  g.fillStyle = 'rgba(255,255,255,.22)';
+  g.fillRect(-35, -190, 2.5, 138);
+
+  // Animated bolt carrier / ejection port blowback
+  box(18, -158, 18, 48, '#101014', 3);
+  const boltOffset = recoil.bolt * 22;
+  box(20, -154 + boltOffset, 14, 24, '#71717a', 2);
+
+  // Magazine (drops out during reload window)
+  if (!(t > 0.18 && t < 0.72)) {
+    box(-74, -172, 42, 108, '#1c1d24', 7);
+    g.fillStyle = '#ff173a';
+    g.fillRect(-66, -152, 26, 3); // tactical red mag band
+  }
+
+  // Pistol grip & trigger guard
+  box(18, -104, 34, 78, '#1a1b20', 9);
+
+  // Free-float handguard & vented barrel shroud
+  box(-30, -338, 60, 146, '#32343e', 5);
+  for (let y = -322; y < -208; y += 22) {
+    box(-19, y, 38, 8, '#0c0c10', 2);
+  }
+  // Top Picatinny rail highlight
+  for (let y = -332; y < -196; y += 14) {
+    g.fillStyle = 'rgba(255,255,255,.26)';
+    g.fillRect(-7, y, 14, 3);
+  }
+
+  // Heavy barrel + tactical suppressor / muzzle brake
+  box(-10, -396, 20, 62, '#52525b', 3);
+  box(-17, -432, 34, 40, '#1e1f26', 6);
+  g.fillStyle = 'rgba(255,255,255,.24)';
+  g.fillRect(-13, -428, 3, 30);
+  g.fillStyle = '#ff173a';
+  g.fillRect(-16, -400, 32, 2.5);
+
+  // Holographic sight housing + glowing red optic lens & reticle
+  box(-22, -182, 44, 62, '#14151a', 12);
+  g.strokeStyle = 'rgba(255,255,255,.45)';
+  g.lineWidth = 1.6;
+  g.strokeRect(-14, -172, 28, 36);
+  g.save();
+  g.shadowColor = '#ff173a';
+  g.shadowBlur = 12;
+  g.strokeStyle = '#ff173a';
+  g.lineWidth = 1.8;
+  g.beginPath();
+  g.arc(0, -154, 7, 0, Math.PI * 2);
+  g.stroke();
+  g.fillStyle = '#ffffff';
+  g.beginPath();
+  g.arc(0, -154, 2.3, 0, Math.PI * 2);
+  g.fill();
+  g.restore();
+
+  // Front iron post
+  box(-11, -330, 22, 12, '#18181d', 2);
+
+  // Gloves & tactical black sleeves
+  box(16, -94, 58, 54, '#24242b', 16);
+  box(-52, -296, 44, 56, '#24242b', 15);
+  box(42, -62, 66, 175, '#111115', 20);
+  box(-98, -268, 58, 355, '#111115', 22);
+
+  // Muzzle flash (white-hot core + spiked crimson outer flare)
+  if (now < flash) {
+    g.save();
+    g.translate(0, -442);
     g.globalCompositeOperation = 'lighter';
     g.fillStyle = '#ff173a';
     g.beginPath();
-    for (let i = 0; i < 14; i++) {
-      const a = (i / 14) * Math.PI * 2;
-      const rad = i % 2 ? 16 : 38 + Math.random() * 30;
+    const spikes = 16;
+    for (let i = 0; i < spikes; i++) {
+      const a = (i / spikes) * Math.PI * 2 + (Math.random() - 0.5) * 0.15;
+      const rad = i % 2 ? 18 : 48 + Math.random() * 38;
       g.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
     }
     g.fill();
+    g.fillStyle = '#ff8fa3';
+    g.beginPath();
+    g.arc(0, 0, 26, 0, Math.PI * 2);
+    g.fill();
     g.fillStyle = '#ffffff';
     g.beginPath();
-    g.arc(0, 0, 16, 0, Math.PI * 2);
+    g.arc(0, 0, 15, 0, Math.PI * 2);
     g.fill();
+    g.restore();
   }
   g.restore();
 }
@@ -1552,7 +1935,7 @@ function drawSkeleton(p, ox, oy, s, vw, mirrored, color, alpha = 1) {
     if (hp.length) {
       const hx = hp.reduce((acc, q) => acc + q.x, 0) / hp.length;
       const hy = hp.reduce((acc, q) => acc + q.y, 0) / hp.length;
-      const hr = bodyScale(p) * 0.42 * s;
+      const hr = Math.max(10, bodyScale(p) * 0.44) * s;
       g.beginPath();
       g.arc(tx(hx), ty(hy), hr, 0, Math.PI * 2);
       g.stroke();
@@ -1600,15 +1983,28 @@ function drawLoop() {
 
   const vw = cam.videoWidth, vh = cam.videoHeight;
   const mirrored = facing === 'user';
-  rc *= 0.82;
+
+  // Critically-damped multi-axis recoil recovery
+  recoil.x *= 0.72;
+  recoil.y *= 0.72;
+  recoil.z *= 0.74;
+  recoil.rot *= 0.70;
+  recoil.bolt *= 0.65;
+  recoil.camX *= 0.68;
+  recoil.camY *= 0.68;
+  recoil.fov *= 0.74;
+  shotPulse *= 0.78;
+
+  const digitalZoom = (mode === 'match' || mode === 'practice') && !hwZoom ? zoomLevel : 1;
   if (mode === 'match' || mode === 'practice') {
-    cam.style.transform = `${mirrored ? 'scaleX(-1) ' : ''}translateY(${rc * 7}px) scale(1.03)`;
+    const camScale = digitalZoom * (1.02 + recoil.fov);
+    cam.style.transform = `${mirrored ? 'scaleX(-1) ' : ''}translate(${recoil.camX.toFixed(1)}px, ${recoil.camY.toFixed(1)}px) scale(${camScale.toFixed(4)})`;
   } else {
     cam.style.transform = mirrored ? 'scaleX(-1)' : '';
   }
 
   if (vw && vh) {
-    const s = Math.max(w / vw, h / vh);
+    const s = Math.max(w / vw, h / vh) * digitalZoom;
     const ox = (w - vw * s) / 2, oy = (h - vh * s) / 2;
     const now = Date.now();
 
@@ -1688,9 +2084,9 @@ function drawLoop() {
         }
       }
 
-      // Crosshair with hit-zone feedback
+      // Crosshair with hit-zone feedback & dynamic bloom
       const target = aimed();
-      const gap = 12 + rc * 26;
+      const gap = 11 + recoil.z * 28;
       g.save();
       g.strokeStyle = target ? '#ff173a' : '#ffffff';
       g.shadowColor = target ? '#ff173a' : '#ffffff';
@@ -1731,6 +2127,16 @@ function drawLoop() {
       }
 
       drawGun(w, h);
+      drawShells();
+
+      // Subtle firing shock edge flash
+      if (shotPulse > 0.04) {
+        const sg = g.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.25, w / 2, h / 2, Math.max(w, h) * 0.72);
+        sg.addColorStop(0, 'rgba(255,255,255,0)');
+        sg.addColorStop(1, `rgba(255,23,58,${(shotPulse * 0.28).toFixed(3)})`);
+        g.fillStyle = sg;
+        g.fillRect(0, 0, w, h);
+      }
 
       // Damage vignette
       if (now - hurtAt < 420) {
@@ -1741,13 +2147,14 @@ function drawLoop() {
         g.fillRect(0, 0, w, h);
       }
 
-      // Ammo counter
+      // Ammo counter (adjusts cleanly for horizontal landscape screens)
       g.fillStyle = '#fff';
       g.font = 'bold 22px "Chakra Petch", sans-serif';
       g.textAlign = 'center';
       g.shadowColor = reloading ? '#ff173a' : 'rgba(255,255,255,.75)';
       g.shadowBlur = 12;
-      g.fillText(reloading ? 'RELOADING…' : `${ammo} / ${CONFIG.mag}`, w / 2, h - 42);
+      const ammoY = (w > h && h < 560) ? h - 62 : h - 42;
+      g.fillText(reloading ? 'RELOADING…' : `${ammo} / ${CONFIG.mag}`, w / 2, ammoY);
       g.shadowBlur = 0;
       g.textAlign = 'left';
     }
@@ -1836,10 +2243,12 @@ function startMatch() {
   $('lobby').classList.add('hide');
   $('hud').classList.remove('hide');
   $('btns').classList.remove('hide');
+  $('tacBar').classList.remove('hide');
   $('practiceBar').classList.add('hide');
   $('tunePanel').classList.add('hide');
   $('telemetry').classList.remove('hide');
   $('againOverlay').classList.add('hide');
+  updateTacUI();
   startCamera('environment').catch(() => {});
   hud();
   ['3', '2', '1', 'FIGHT!'].forEach((t, i) => later(() => {
@@ -1866,7 +2275,7 @@ function reload() {
   if (!live || reloading || ammo === CONFIG.mag) return;
   reloading = true;
   reloadAt = Date.now();
-  [0, 0.9, 1.8].forEach(t => noise(0.07, 3500, 0.48, t));
+  sfxReload();
   later(() => {
     ammo = CONFIG.mag;
     reloading = false;
@@ -1878,14 +2287,40 @@ function fire() {
   if (!ammo) return reload();
   lastShot = Date.now();
   ammo--;
-  flash = lastShot + 65;
-  rc = Math.min(1.4, rc + 0.78);
+  flash = lastShot + 68;
+  shotPulse = 1;
+
+  // Multi-axis spring recoil kick + bolt blowback + camera punch
+  recoil.z = Math.min(1.55, recoil.z + 0.92);
+  recoil.y = Math.min(54, recoil.y + 30 + Math.random() * 10);
+  recoil.x = clamp(recoil.x + 12 + (Math.random() - 0.5) * 14, -22, 34);
+  recoil.rot = clamp(recoil.rot + 0.09 + (Math.random() - 0.45) * 0.04, -0.05, 0.24);
+  recoil.bolt = 1;
+  recoil.camY = clamp(recoil.camY - 9 - Math.random() * 4, -22, 6);
+  recoil.camX = clamp(recoil.camX + (Math.random() - 0.5) * 10, -14, 14);
+  recoil.fov = Math.min(0.042, recoil.fov + 0.024);
+
+  // Eject spinning brass shell casing from receiver port
+  const w = window.innerWidth, h = window.innerHeight, isLand = w > h;
+  if (shells.length < 18) {
+    shells.push({
+      x: (isLand ? w * 0.67 : w * 0.69) + 18,
+      y: (isLand ? h * 0.80 : h * 0.72),
+      vx: 4.5 + Math.random() * 3.8,
+      vy: -(6.5 + Math.random() * 3.5),
+      ang: Math.random() * Math.PI,
+      spin: 0.28 + Math.random() * 0.22,
+      life: 1
+    });
+  }
+
   sfxShot();
-  navigator.vibrate && navigator.vibrate(25);
+  navigator.vibrate && navigator.vibrate([18, 8, 12]);
   const t = aimed();
   if (t) {
     hitAt = lastShot;
     zoneText = t.z === 'head' ? 'HEADSHOT' : t.z.toUpperCase();
+    sfxHitConfirm(t.z === 'head');
     if (mode === 'practice') {
       const dmg = CONFIG.damage[t.z] || CONFIG.damage.body;
       const key = t.id.startsWith('prac:') ? t.id.slice(5) : (t.tid || 'self');
@@ -2054,12 +2489,15 @@ function resetRoom(msg) {
   $('roomSection').classList.add('hide');
   $('hud').classList.add('hide');
   $('btns').classList.add('hide');
+  $('tacBar').classList.add('hide');
   $('practiceBar').classList.add('hide');
   $('telemetry').classList.add('hide');
   $('tunePanel').classList.add('hide');
   $('againOverlay').classList.add('hide');
   $('lobby').classList.remove('hide');
   $('msg').textContent = '';
+  shells.length = 0;
+  updateTacUI();
   if (msg) say(msg);
 }
 
@@ -2172,9 +2610,11 @@ async function openPractice() {
   $('lobby').classList.add('hide');
   $('hud').classList.remove('hide');
   $('btns').classList.remove('hide');
+  $('tacBar').classList.remove('hide');
   $('practiceBar').classList.remove('hide');
   $('telemetry').classList.remove('hide');
   $('againOverlay').classList.add('hide');
+  updateTacUI();
   setPracticeKind(myProfile ? 'profile' : 'any');
   updatePracticeHud();
   try {
@@ -2192,6 +2632,8 @@ function closePractice() {
   clearTimers();
   live = false;
   mode = 'lobby';
+  shells.length = 0;
+  $('tacBar').classList.add('hide');
   $('practiceBar').classList.add('hide');
   $('telemetry').classList.add('hide');
   $('tunePanel').classList.add('hide');
@@ -2199,6 +2641,7 @@ function closePractice() {
   $('btns').classList.add('hide');
   $('lobby').classList.remove('hide');
   $('msg').textContent = '';
+  updateTacUI();
 }
 
 function setThreshold(pct) {
@@ -2444,6 +2887,16 @@ $('pracExit').onclick = closePractice;
 $('pracAny').onclick = () => setPracticeKind('any');
 $('pracProf').onclick = () => setPracticeKind('profile');
 $('pracFlip').onclick = () => startCamera(facing === 'environment' ? 'user' : 'environment').catch(() => {});
+
+const toggleTorch = () => applyTorch(!torchOn);
+$('torchBtn').onclick = toggleTorch;
+$('scanLight').onclick = toggleTorch;
+$('nvBtn').onclick = () => { nvOn = !nvOn; updateTacUI(); };
+$('zoomBtn').onclick = () => {
+  const next = ZOOM_STEPS[(ZOOM_STEPS.indexOf(zoomLevel) + 1) % ZOOM_STEPS.length];
+  applyZoom(next);
+};
+$('orientBtn').onclick = cycleOrientation;
 
 const toggleTune = () => $('tunePanel').classList.toggle('hide');
 $('tuneBtn').onclick = toggleTune;

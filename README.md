@@ -15,6 +15,8 @@ A single-file multiplayer AR shooter featuring **full-body pose detection**, **h
 - **No Shirt-Color Picker** — Flip between front and rear cameras to scan your full body before creating or joining a room.
 - **PeerJS Multiplayer (2–4 Players)** — Room-code WebRTC matchmaking with host-authoritative HP, live opponent PiP video feeds, full `roster` sync on join/leave/start, and lightweight HP-only `state` updates on hits.
 - **Solo Practice & Lighting Threshold Tuning** — Test **`Any Person`** or **`My Profile`** lock-on without a second phone, adjust the **Re-ID Match Threshold** (`32%–78%`) live with presets (`Dim`, `Balanced`, `Bright`, `Strict`), and monitor real-time FPS, latency, and best match %.
+- **Long-Range Zoom, Night Mode & Vertical/Horizontal Play** — Higher-res `1280×720` capture + `384px` MoveNet input with **`1.0x / 1.5x / 2.0x` Zoom** (hardware zoom or centered ROI crop), **hardware rear LED Torch** (plus front-cam screen fill) and **NV low-light boost**, and responsive **Portrait / Landscape** layout with orientation lock toggle.
+- **Upgraded Rifle, Recoil & Audio** — Higher first-person tactical rifle with glowing red holographic optic, animated bolt blowback, **multi-axis spring recoil**, **ejecting brass shells**, and a compressed layered Web Audio rifle crack + multi-stage reload + headshot confirm audio.
 - **Login / Create Account / Guest Gate** — Salted SHA-256 local authentication (via Web Crypto), password show/hide toggle, Remember Session, Log Out, and per-account persistence of your callsign, saved full-body scan, and Re-ID threshold. *(Accounts are stored locally in your browser; no passwords leave the device.)*
 
 ## Local Run
