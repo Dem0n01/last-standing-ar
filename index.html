@@ -460,6 +460,7 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
   <button id="torchBtn">Light Off</button>
   <button id="nvBtn">NV Off</button>
   <button id="zoomBtn">1.0x Zoom</button>
+  <button id="geoBtn" class="active">3D Geo ON</button>
   <button id="orientBtn">Auto View</button>
 </div>
 
@@ -801,16 +802,14 @@ let shotFeedback = '', shotFeedbackAt = 0;
 let held = null, timers = [], scanTimer = null, scanCountdown = 0, capturing = false;
 let audio = null, audioBus = null, shotNoiseBuf = null, clipCurve = null;
 
-// Tactical night / range / orientation controls
-let torchOn = false, nvOn = false, zoomLevel = 1, hwZoom = false, hwTorch = false;
+// Tactical night / range / orientation / procedural 3D controls
+let torchOn = false, nvOn = false, zoomLevel = 1, hwZoom = false, hwTorch = false, geoOn = true;
 let orientPref = 'auto'; // 'auto' | 'portrait' | 'landscape'
 const ZOOM_STEPS = [1, 1.5, 2];
 
-// Multi-axis spring recoil, ejecting brass shells, live bullet tracers & impact sparks
+// Multi-axis spring recoil & live bullet tracers (shells/sparks/rings live in SoA pools)
 const recoil = { x: 0, y: 0, z: 0, rot: 0, bolt: 0, camX: 0, camY: 0, fov: 0 };
-const shells = [];
 const bullets = [];
-const particles = [];
 
 const curWep = () => WEAPONS[activeWeapon];
 
@@ -1027,7 +1026,7 @@ function updateTacUI() {
     scb.textContent = scoped ? 'Scope ON' : 'Scope Off';
     scb.classList.toggle('active', scoped);
   }
-  const tb = $('torchBtn'), nb = $('nvBtn'), zb = $('zoomBtn'), sb = $('scanLight');
+  const tb = $('torchBtn'), nb = $('nvBtn'), zb = $('zoomBtn'), gb = $('geoBtn'), sb = $('scanLight');
   if (tb) {
     tb.textContent = torchOn ? (hwTorch ? 'Torch ON' : 'Fill ON') : 'Light Off';
     tb.classList.toggle('active', torchOn);
@@ -1043,6 +1042,10 @@ function updateTacUI() {
   if (zb) {
     zb.textContent = zoomLevel.toFixed(1) + 'x Zoom';
     zb.classList.toggle('active', zoomLevel > 1);
+  }
+  if (gb) {
+    gb.textContent = geoOn ? '3D Geo ON' : '3D Geo Off';
+    gb.classList.toggle('active', geoOn);
   }
   cam.classList.toggle('nv', nvOn);
   $('screenFlash').classList.toggle('hide', !(torchOn && !hwTorch && (mode === 'scan' || mode === 'match' || mode === 'practice')));
@@ -1845,7 +1848,8 @@ async function detectLoop() {
           const scorePart = (mode === 'practice' && practiceKind === 'any')
             ? `${enriched.length} target${enriched.length === 1 ? '' : 's'}`
             : `best ${Math.round(bestMatchSeen * 100)}% / thr ${Math.round(CONFIG.minMatchScore * 100)}%`;
-          tEl.textContent = `${detFps.toFixed(0)} FPS • ${detMs.toFixed(0)}ms • ${scorePart}`;
+          const instPart = geoOn ? ` • ${getActiveInstanceCount()} inst` : '';
+          tEl.textContent = `${detFps.toFixed(0)} FPS • ${detMs.toFixed(0)}ms • ${scorePart}${instPart}`;
         }
       }
 
@@ -2064,6 +2068,431 @@ function aimed() {
   return null;
 }
 
+/* =========================
+   PROCEDURAL GEOMETRY & TYPED-ARRAY INSTANCING ENGINE
+   Zero shadowBlur • Zero per-frame GC • SoA Float32Array pools
+========================= */
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0; a = (a + 0x6D2B79F5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+// Parametric 3D mesh builders (compact Float32Array verts + Uint16Array edges)
+function buildOctaGeo(r = 1) {
+  return {
+    verts: new Float32Array([
+      0, -r * 1.25, 0,
+      r, 0, 0,
+      0, 0, r,
+      -r, 0, 0,
+      0, 0, -r,
+      0, r * 1.25, 0
+    ]),
+    edges: new Uint16Array([
+      0,1, 0,2, 0,3, 0,4,
+      5,1, 5,2, 5,3, 5,4,
+      1,2, 2,3, 3,4, 4,1
+    ])
+  };
+}
+
+function buildHexPrismGeo(radius = 1, halfH = 0.55) {
+  const segs = 6;
+  const verts = new Float32Array(segs * 2 * 3);
+  const edges = new Uint16Array(segs * 3 * 2);
+  let ei = 0;
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const x = Math.cos(a) * radius, z = Math.sin(a) * radius;
+    const top = i * 3, bot = (i + segs) * 3;
+    verts[top] = x; verts[top + 1] = -halfH; verts[top + 2] = z;
+    verts[bot] = x; verts[bot + 1] = halfH; verts[bot + 2] = z;
+    const next = (i + 1) % segs;
+    edges[ei++] = i; edges[ei++] = next;
+    edges[ei++] = i + segs; edges[ei++] = next + segs;
+    edges[ei++] = i; edges[ei++] = i + segs;
+  }
+  return { verts, edges };
+}
+
+function buildCasingGeo(radius = 0.32, halfLen = 1.05) {
+  const segs = 6;
+  const verts = new Float32Array(segs * 2 * 3);
+  const edges = new Uint16Array(segs * 3 * 2);
+  let ei = 0;
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    const y = Math.cos(a) * radius, z = Math.sin(a) * radius;
+    const l = i * 3, r = (i + segs) * 3;
+    verts[l] = -halfLen; verts[l + 1] = y; verts[l + 2] = z;
+    verts[r] = halfLen; verts[r + 1] = y; verts[r + 2] = z;
+    const next = (i + 1) % segs;
+    edges[ei++] = i; edges[ei++] = next;
+    edges[ei++] = i + segs; edges[ei++] = next + segs;
+    edges[ei++] = i; edges[ei++] = i + segs;
+  }
+  return { verts, edges };
+}
+
+function buildRingGeo(segs = 14) {
+  const verts = new Float32Array(segs * 3);
+  const edges = new Uint16Array(segs * 2);
+  for (let i = 0; i < segs; i++) {
+    const a = (i / segs) * Math.PI * 2;
+    verts[i * 3] = Math.cos(a);
+    verts[i * 3 + 1] = Math.sin(a);
+    verts[i * 3 + 2] = 0;
+    edges[i * 2] = i;
+    edges[i * 2 + 1] = (i + 1) % segs;
+  }
+  return { verts, edges };
+}
+
+const GEO_LIB = {
+  octa: buildOctaGeo(1),
+  hexPrism: buildHexPrismGeo(1, 0.32),
+  pylon: buildHexPrismGeo(0.45, 1.35),
+  casing: buildCasingGeo(0.36, 1.15),
+  ring: buildRingGeo(14)
+};
+
+// Reusable projection scratch buffers (zero GC per frame)
+const projX = new Float32Array(32);
+const projY = new Float32Array(32);
+
+function drawWireMesh3D(geo, cx, cy, scale, rx, ry, rz, strokeCol, lineW = 1.2, alpha = 1) {
+  const v = geo.verts, e = geo.edges;
+  const n = (v.length / 3) | 0;
+  const sx = Math.sin(rx), cxr = Math.cos(rx);
+  const sy = Math.sin(ry), cyr = Math.cos(ry);
+  const sz = Math.sin(rz), czr = Math.cos(rz);
+  for (let i = 0; i < n; i++) {
+    const x0 = v[i * 3], y0 = v[i * 3 + 1], z0 = v[i * 3 + 2];
+    // Rotate X
+    const y1 = y0 * cxr - z0 * sx;
+    const z1 = y0 * sx + z0 * cxr;
+    // Rotate Y
+    const x2 = x0 * cyr + z1 * sy;
+    const z2 = -x0 * sy + z1 * cyr;
+    // Rotate Z
+    const x3 = x2 * czr - y1 * sz;
+    const y3 = x2 * sz + y1 * czr;
+    // Lightweight perspective divide
+    const persp = 4.2 / (4.2 + z2 * 0.65);
+    projX[i] = cx + x3 * scale * persp;
+    projY[i] = cy + y3 * scale * persp;
+  }
+  g.globalAlpha = alpha;
+  g.strokeStyle = strokeCol;
+  g.lineWidth = lineW;
+  g.beginPath();
+  for (let i = 0; i < e.length; i += 2) {
+    const a = e[i], b = e[i + 1];
+    g.moveTo(projX[a], projY[a]);
+    g.lineTo(projX[b], projY[b]);
+  }
+  g.stroke();
+}
+
+// Procedural offscreen surface patterns (steel grain, carbon weave, walnut wood)
+const GEO_PAT = { steel: null, carbon: null, walnut: null };
+(function initProceduralPatterns() {
+  try {
+    const makePat = (drawFn) => {
+      const c = document.createElement('canvas');
+      c.width = 32; c.height = 32;
+      const ctx = c.getContext('2d');
+      if (!ctx || !g.createPattern) return null;
+      drawFn(ctx);
+      return g.createPattern(c, 'repeat');
+    };
+    const rnd = mulberry32(1337);
+    GEO_PAT.steel = makePat(ctx => {
+      ctx.fillStyle = '#24262e';
+      ctx.fillRect(0, 0, 32, 32);
+      for (let y = 0; y < 32; y += 2) {
+        ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,.045)' : 'rgba(0,0,0,.14)';
+        ctx.fillRect(0, y, 32, 1);
+      }
+    });
+    GEO_PAT.carbon = makePat(ctx => {
+      ctx.fillStyle = '#14151b';
+      ctx.fillRect(0, 0, 32, 32);
+      for (let y = 0; y < 32; y += 8) {
+        for (let x = 0; x < 32; x += 8) {
+          ctx.fillStyle = ((x + y) & 8) ? 'rgba(255,255,255,.055)' : 'rgba(0,0,0,.22)';
+          ctx.fillRect(x, y, 6, 4);
+        }
+      }
+    });
+    GEO_PAT.walnut = makePat(ctx => {
+      ctx.fillStyle = '#4e2b19';
+      ctx.fillRect(0, 0, 32, 32);
+      ctx.strokeStyle = 'rgba(20,8,4,.36)';
+      ctx.lineWidth = 1.5;
+      for (let x = 2; x < 32; x += 5) {
+        ctx.beginPath();
+        ctx.moveTo(x, 0);
+        ctx.quadraticCurveTo(x + (rnd() - 0.5) * 4, 16, x, 32);
+        ctx.stroke();
+      }
+    });
+  } catch {}
+})();
+
+// Color palette lookup for SoA instancing pools
+const GEO_COLS = ['#ffffff', '#ff173a', '#d4d4d8', '#ff8fa3'];
+
+// 1. Instanced 3D Ballistic Shards Pool (SoA, cap 96)
+const SHARD_CAP = 96;
+const shardPool = {
+  cursor: 0, count: 0,
+  active: new Uint8Array(SHARD_CAP),
+  x: new Float32Array(SHARD_CAP), y: new Float32Array(SHARD_CAP),
+  vx: new Float32Array(SHARD_CAP), vy: new Float32Array(SHARD_CAP),
+  rx: new Float32Array(SHARD_CAP), ry: new Float32Array(SHARD_CAP), rz: new Float32Array(SHARD_CAP),
+  vrx: new Float32Array(SHARD_CAP), vry: new Float32Array(SHARD_CAP),
+  scale: new Float32Array(SHARD_CAP),
+  life: new Float32Array(SHARD_CAP), decay: new Float32Array(SHARD_CAP),
+  col: new Uint8Array(SHARD_CAP)
+};
+
+// 2. Instanced 3D Brass Casing Pool (SoA, cap 24)
+const CASING_CAP = 24;
+const casingPool = {
+  cursor: 0, count: 0,
+  active: new Uint8Array(CASING_CAP),
+  x: new Float32Array(CASING_CAP), y: new Float32Array(CASING_CAP),
+  vx: new Float32Array(CASING_CAP), vy: new Float32Array(CASING_CAP),
+  rx: new Float32Array(CASING_CAP), ry: new Float32Array(CASING_CAP), rz: new Float32Array(CASING_CAP),
+  vrx: new Float32Array(CASING_CAP), vry: new Float32Array(CASING_CAP),
+  scale: new Float32Array(CASING_CAP),
+  life: new Float32Array(CASING_CAP),
+  sniper: new Uint8Array(CASING_CAP)
+};
+
+// 3. Instanced 3D Shockwave Ring Pool (SoA, cap 16)
+const RING_CAP = 16;
+const ringPool = {
+  cursor: 0, count: 0,
+  active: new Uint8Array(RING_CAP),
+  x: new Float32Array(RING_CAP), y: new Float32Array(RING_CAP),
+  r: new Float32Array(RING_CAP), maxR: new Float32Array(RING_CAP),
+  tilt: new Float32Array(RING_CAP),
+  life: new Float32Array(RING_CAP), decay: new Float32Array(RING_CAP),
+  col: new Uint8Array(RING_CAP)
+};
+
+// 4. Persistent Ambient 3D Depth Motes Pool (SoA, cap 32)
+const MOTE_CAP = 32;
+const motePool = {
+  nx: new Float32Array(MOTE_CAP), ny: new Float32Array(MOTE_CAP),
+  depth: new Float32Array(MOTE_CAP), phase: new Float32Array(MOTE_CAP),
+  spd: new Float32Array(MOTE_CAP), scale: new Float32Array(MOTE_CAP)
+};
+(function initMotePool() {
+  const rnd = mulberry32(42069);
+  for (let i = 0; i < MOTE_CAP; i++) {
+    // Keep center sightline cleaner, bias motes gently toward periphery
+    let nx = rnd();
+    if (nx > 0.32 && nx < 0.68) nx = nx < 0.5 ? nx - 0.24 : nx + 0.24;
+    motePool.nx[i] = clamp(nx, 0.04, 0.96);
+    motePool.ny[i] = 0.14 + rnd() * 0.72;
+    motePool.depth[i] = 0.35 + rnd() * 0.65;
+    motePool.phase[i] = rnd() * Math.PI * 2;
+    motePool.spd[i] = 0.35 + rnd() * 0.85;
+    motePool.scale[i] = 2.6 + rnd() * 3.8;
+  }
+})();
+
+// 5. Instanced Ground Range Pylons (4 distance bands x left/right = 8 instances)
+const BEACON_DIST = [10, 20, 30, 40];
+
+function spawnShockRing(x, y, maxR = 46, tilt = 0.85, colIdx = 1, decay = 0.075) {
+  const i = ringPool.cursor;
+  ringPool.cursor = (i + 1) % RING_CAP;
+  if (!ringPool.active[i]) ringPool.count++;
+  ringPool.active[i] = 1;
+  ringPool.x[i] = x; ringPool.y[i] = y;
+  ringPool.r[i] = 6; ringPool.maxR[i] = maxR;
+  ringPool.tilt[i] = tilt;
+  ringPool.life[i] = 1; ringPool.decay[i] = decay;
+  ringPool.col[i] = colIdx;
+}
+
+function spawnCasing3D(x, y, isSniper = false) {
+  const i = casingPool.cursor;
+  casingPool.cursor = (i + 1) % CASING_CAP;
+  if (!casingPool.active[i]) casingPool.count++;
+  casingPool.active[i] = 1;
+  casingPool.x[i] = x; casingPool.y[i] = y;
+  casingPool.vx[i] = (isSniper ? 3.2 : 4.0) + Math.random() * 2.8;
+  casingPool.vy[i] = -(5.2 + Math.random() * 2.8);
+  casingPool.rx[i] = Math.random() * Math.PI;
+  casingPool.ry[i] = Math.random() * Math.PI;
+  casingPool.rz[i] = Math.random() * Math.PI;
+  casingPool.vrx[i] = 0.18 + Math.random() * 0.24;
+  casingPool.vry[i] = 0.14 + Math.random() * 0.22;
+  casingPool.scale[i] = isSniper ? 7.2 : 5.4;
+  casingPool.life[i] = 1;
+  casingPool.sniper[i] = isSniper ? 1 : 0;
+}
+
+function clearGeoPools() {
+  shardPool.active.fill(0); shardPool.count = 0; shardPool.cursor = 0;
+  casingPool.active.fill(0); casingPool.count = 0; casingPool.cursor = 0;
+  ringPool.active.fill(0); ringPool.count = 0; ringPool.cursor = 0;
+}
+
+function getActiveInstanceCount() {
+  const staticCount = geoOn ? (MOTE_CAP + BEACON_DIST.length * 2 + seen.length) : 0;
+  return shardPool.count + casingPool.count + ringPool.count + staticCount;
+}
+
+function updateAndDrawShardPool() {
+  if (!shardPool.count) return;
+  let alive = 0;
+  for (let i = 0; i < SHARD_CAP; i++) {
+    if (!shardPool.active[i]) continue;
+    shardPool.x[i] += shardPool.vx[i];
+    shardPool.y[i] += shardPool.vy[i];
+    shardPool.vy[i] += 0.24;
+    shardPool.vx[i] *= 0.945;
+    shardPool.rx[i] += shardPool.vrx[i];
+    shardPool.ry[i] += shardPool.vry[i];
+    shardPool.life[i] -= shardPool.decay[i];
+    if (shardPool.life[i] <= 0) { shardPool.active[i] = 0; continue; }
+    alive++;
+    const col = GEO_COLS[shardPool.col[i]] || '#ffffff';
+    drawWireMesh3D(
+      GEO_LIB.octa,
+      shardPool.x[i], shardPool.y[i],
+      shardPool.scale[i] * (0.45 + shardPool.life[i] * 0.55),
+      shardPool.rx[i], shardPool.ry[i], shardPool.rz[i],
+      col, 1.35, shardPool.life[i]
+    );
+  }
+  shardPool.count = alive;
+  g.globalAlpha = 1;
+}
+
+function updateAndDrawRingPool() {
+  if (!ringPool.count) return;
+  let alive = 0;
+  for (let i = 0; i < RING_CAP; i++) {
+    if (!ringPool.active[i]) continue;
+    ringPool.life[i] -= ringPool.decay[i];
+    if (ringPool.life[i] <= 0) { ringPool.active[i] = 0; continue; }
+    alive++;
+    const p = 1 - ringPool.life[i];
+    const rad = 6 + (ringPool.maxR[i] - 6) * (1 - (1 - p) * (1 - p));
+    drawWireMesh3D(
+      GEO_LIB.ring,
+      ringPool.x[i], ringPool.y[i], rad,
+      ringPool.tilt[i], p * 0.35, p * 0.55,
+      GEO_COLS[ringPool.col[i]] || '#ff173a',
+      1.6 * ringPool.life[i] + 0.6,
+      ringPool.life[i] * 0.82
+    );
+  }
+  ringPool.count = alive;
+  g.globalAlpha = 1;
+}
+
+function drawProceduralRangeGrid(w, h, now) {
+  if (!geoOn || scoped) return;
+  const cx = w * 0.5 + recoil.camX * 0.65;
+  const horizonY = h * 0.53 + recoil.camY * 0.45;
+  const floorBot = h * 1.02;
+  const spanY = floorBot - horizonY;
+  const zScale = clamp(zoomLevel, 1, 3);
+
+  g.save();
+  // Perspective radial meridian rays (fast single batched stroke)
+  g.strokeStyle = 'rgba(255,255,255,.075)';
+  g.lineWidth = 1;
+  g.beginPath();
+  for (let i = -4; i <= 4; i++) {
+    const spread = i * w * 0.14;
+    g.moveTo(cx + spread * 0.18, horizonY + 8);
+    g.lineTo(cx + spread * 1.65, floorBot);
+  }
+  g.stroke();
+
+  // Distance arcs + instanced 3D ground hex pylons (10m, 20m, 30m, 40m)
+  g.font = 'bold 9px "Chakra Petch", sans-serif';
+  g.textAlign = 'left';
+  for (let idx = 0; idx < BEACON_DIST.length; idx++) {
+    const dist = BEACON_DIST[idx];
+    const t = clamp(1 / (0.65 + (dist / 12) / zScale), 0.08, 0.96);
+    const y = horizonY + spanY * Math.pow(t, 1.38);
+    const halfW = w * (0.14 + t * 0.52);
+    const isNear = idx === 0;
+    g.strokeStyle = isNear ? 'rgba(255,23,58,.24)' : `rgba(255,255,255,${(0.06 + t * 0.12).toFixed(3)})`;
+    g.lineWidth = isNear ? 1.2 : 1;
+    g.beginPath();
+    g.moveTo(cx - halfW, y);
+    g.lineTo(cx + halfW, y);
+    g.stroke();
+
+    // Left & right instanced 3D hexagonal range pylons
+    const pScale = 4.5 + t * 8.5;
+    const rotY = now * 0.001 + idx * 0.8;
+    const pCol = isNear ? '#ff173a' : 'rgba(255,255,255,.65)';
+    drawWireMesh3D(GEO_LIB.pylon, cx - halfW, y - pScale * 1.0, pScale, 0.18, rotY, 0, pCol, 1.0, 0.3 + t * 0.32);
+    drawWireMesh3D(GEO_LIB.pylon, cx + halfW, y - pScale * 1.0, pScale, 0.18, -rotY, 0, pCol, 1.0, 0.3 + t * 0.32);
+    g.globalAlpha = 0.35 + t * 0.4;
+    g.fillStyle = isNear ? '#ff8fa3' : '#d4d4d8';
+    g.fillText(`${dist}m`, cx - halfW + 8, y - 4);
+  }
+  g.globalAlpha = 1;
+  g.restore();
+}
+
+function drawAmbientMotes3D(w, h, now) {
+  if (!geoOn || scoped) return;
+  g.save();
+  const px = recoil.camX * 0.8, py = recoil.camY * 0.8;
+  for (let i = 0; i < MOTE_CAP; i++) {
+    const ph = motePool.phase[i];
+    const d = motePool.depth[i];
+    const driftY = ((now * 0.000018 * motePool.spd[i] + ph * 0.15) % 1);
+    const x = motePool.nx[i] * w + Math.sin(now * 0.0007 * motePool.spd[i] + ph) * 14 * d + px * d;
+    const y = (1 - driftY) * h * 0.88 + h * 0.05 + py * d;
+    const alpha = (0.09 + d * 0.18) * Math.sin(driftY * Math.PI);
+    if (alpha < 0.025) continue;
+    drawWireMesh3D(
+      GEO_LIB.octa, x, y,
+      motePool.scale[i] * (0.65 + d * 0.55),
+      now * 0.0011 + ph, now * 0.0016 + ph, 0,
+      i % 4 === 0 ? '#ff173a' : '#ffffff',
+      0.9, alpha
+    );
+  }
+  g.globalAlpha = 1;
+  g.restore();
+}
+
+function drawTargetBeacon3D(X, Y, W, col, locked, now) {
+  if (!geoOn) return;
+  const cx = X + W * 0.5;
+  const bob = Math.sin(now * 0.0055) * 3.5;
+  const by = Math.max(scoped ? 40 : 62, Y - 50) + bob;
+  const r = clamp(W * 0.14, 10, 22);
+  g.save();
+  // Rotating 3D hexagonal target halo
+  drawWireMesh3D(GEO_LIB.hexPrism, cx, by, r, 1.18, now * 0.0022, 0, col, locked ? 1.5 : 1.0, locked ? 0.86 : 0.48);
+  // Inner counter-rotating lock-on octahedron diamond
+  drawWireMesh3D(GEO_LIB.octa, cx, by - 4, r * 0.48, now * 0.0028, -now * 0.0034, 0, '#ffffff', 1.2, locked ? 0.92 : 0.55);
+  g.globalAlpha = 1;
+  g.restore();
+}
+
 function box(x, y, w, h, c, r = 3) {
   g.fillStyle = c;
   g.beginPath();
@@ -2075,25 +2504,33 @@ function box(x, y, w, h, c, r = 3) {
 }
 
 function drawShells() {
-  if (!shells.length) return;
-  for (let i = shells.length - 1; i >= 0; i--) {
-    const sh = shells[i];
-    sh.x += sh.vx;
-    sh.y += sh.vy;
-    sh.vy += 0.55;
-    sh.ang += sh.spin;
-    sh.life -= 0.03;
-    if (sh.life <= 0) { shells.splice(i, 1); continue; }
-    g.save();
-    g.globalAlpha = Math.max(0, Math.min(1, sh.life * 1.4));
-    g.translate(sh.x, sh.y);
-    g.rotate(sh.ang);
-    g.fillStyle = '#e5b869';
-    g.fillRect(-5, -2.2, 10, 4.4);
+  if (!casingPool.count) return;
+  let alive = 0;
+  for (let i = 0; i < CASING_CAP; i++) {
+    if (!casingPool.active[i]) continue;
+    casingPool.x[i] += casingPool.vx[i];
+    casingPool.y[i] += casingPool.vy[i];
+    casingPool.vy[i] += 0.55;
+    casingPool.rx[i] += casingPool.vrx[i];
+    casingPool.ry[i] += casingPool.vry[i];
+    casingPool.life[i] -= 0.028;
+    if (casingPool.life[i] <= 0) { casingPool.active[i] = 0; continue; }
+    alive++;
+    const a = Math.max(0, Math.min(1, casingPool.life[i] * 1.4));
+    drawWireMesh3D(
+      GEO_LIB.casing,
+      casingPool.x[i], casingPool.y[i],
+      casingPool.scale[i],
+      casingPool.rx[i], casingPool.ry[i], casingPool.rz[i],
+      '#e5b869', casingPool.sniper[i] ? 1.8 : 1.4, a
+    );
+    // Crisp specular brass rim glint
+    g.globalAlpha = a * 0.85;
     g.fillStyle = '#fff5cc';
-    g.fillRect(-4, -1.6, 8, 1.3);
-    g.restore();
+    g.fillRect(casingPool.x[i] - 1.5, casingPool.y[i] - 1.5, 3, 1.5);
   }
+  casingPool.count = alive;
+  g.globalAlpha = 1;
 }
 
 /* =========================
@@ -2117,20 +2554,29 @@ function getMuzzleScreenPos(w, h) {
 }
 
 function spawnSparks(x, y, isHit, isHead) {
-  const count = isHit ? (isHead ? 12 : 8) : 5;
-  for (let i = 0; i < count; i++) {
-    if (particles.length >= 48) particles.shift();
+  const count = isHit ? (isHead ? 14 : 9) : 6;
+  const colIdx = isHead ? 0 : (isHit ? 1 : 2);
+  for (let n = 0; n < count; n++) {
+    const i = shardPool.cursor;
+    shardPool.cursor = (i + 1) % SHARD_CAP;
+    if (!shardPool.active[i]) shardPool.count++;
     const ang = Math.random() * Math.PI * 2;
-    const spd = (isHit ? 2.8 : 1.6) + Math.random() * (isHit ? 5.2 : 2.6);
-    particles.push({
-      x, y,
-      vx: Math.cos(ang) * spd,
-      vy: Math.sin(ang) * spd - (isHit ? 1.4 : 0.6),
-      size: isHead ? 3.2 : (isHit ? 2.6 : 2.0),
-      col: isHead ? '#ffffff' : (isHit ? '#ff173a' : '#d4d4d8'),
-      life: 1
-    });
+    const spd = (isHit ? 3.0 : 1.7) + Math.random() * (isHit ? 5.6 : 2.8);
+    shardPool.active[i] = 1;
+    shardPool.x[i] = x; shardPool.y[i] = y;
+    shardPool.vx[i] = Math.cos(ang) * spd;
+    shardPool.vy[i] = Math.sin(ang) * spd - (isHit ? 1.5 : 0.7);
+    shardPool.rx[i] = Math.random() * Math.PI;
+    shardPool.ry[i] = Math.random() * Math.PI;
+    shardPool.rz[i] = Math.random() * Math.PI;
+    shardPool.vrx[i] = (Math.random() - 0.5) * 0.45;
+    shardPool.vry[i] = (Math.random() - 0.5) * 0.45;
+    shardPool.scale[i] = isHead ? 5.4 : (isHit ? 4.2 : 3.0);
+    shardPool.life[i] = 1;
+    shardPool.decay[i] = 0.065 + Math.random() * 0.03;
+    shardPool.col[i] = n % 3 === 0 ? 0 : colIdx;
   }
+  spawnShockRing(x, y, isHead ? 56 : (isHit ? 40 : 26), 0.7, colIdx, isHead ? 0.06 : 0.08);
 }
 
 function spawnBullet(w, h, target, wep) {
@@ -2250,19 +2696,8 @@ function updateAndDrawBullets(now) {
 }
 
 function drawSparks() {
-  for (let i = particles.length - 1; i >= 0; i--) {
-    const pt = particles[i];
-    pt.x += pt.vx;
-    pt.y += pt.vy;
-    pt.vy += 0.22;
-    pt.vx *= 0.94;
-    pt.life -= 0.085;
-    if (pt.life <= 0) { particles.splice(i, 1); continue; }
-    g.globalAlpha = pt.life;
-    g.fillStyle = pt.col;
-    g.fillRect(pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size);
-  }
-  g.globalAlpha = 1;
+  updateAndDrawShardPool();
+  updateAndDrawRingPool();
 }
 
 function drawSniperScope(w, h, target, now) {
@@ -2385,9 +2820,9 @@ function drawGun(w, h) {
   g.rotate((isLand ? -0.34 : -0.31) + recoil.rot + dip * 0.44);
 
   if (isSniper) {
-    // Tactical .338 Bolt-Action Sniper Chassis
-    box(-28, -50, 62, 150, '#1f2026', 10); // chassis stock
-    box(-32, -196, 64, 150, '#272932', 5); // long action receiver
+    // Tactical .338 Bolt-Action Sniper Chassis (procedural carbon & brushed steel)
+    box(-28, -50, 62, 150, GEO_PAT.carbon || '#1f2026', 10); // chassis stock
+    box(-32, -196, 64, 150, GEO_PAT.steel || '#272932', 5); // long action receiver
     // Straight box mag
     if (!(t > 0.18 && t < 0.72)) {
       box(-58, -166, 28, 76, '#15161c', 4);
@@ -2398,9 +2833,9 @@ function drawGun(w, h) {
     box(22, -138 + boltPull, 28, 10, '#a1a1aa', 4);
     box(44, -142 + boltPull, 12, 18, '#18181d', 5);
     // Long fluted barrel + suppressor
-    box(-20, -340, 40, 148, '#2b2d37', 5);
+    box(-20, -340, 40, 148, GEO_PAT.steel || '#2b2d37', 5);
     box(-10, -452, 20, 118, '#52525b', 3);
-    box(-16, -502, 32, 56, '#15161c', 6); // heavy suppressor
+    box(-16, -502, 32, 56, GEO_PAT.carbon || '#15161c', 6); // heavy suppressor
     g.fillStyle = '#ff173a'; g.fillRect(-15, -456, 30, 2.5);
     // Variable optical scope tube mounted on rail
     box(-18, -226, 36, 106, '#0d0d12', 10);
@@ -2414,10 +2849,10 @@ function drawGun(w, h) {
     box(38, -60, 64, 175, '#111115', 20);
     box(-88, -252, 54, 340, '#111115', 22);
   } else {
-    // Iconic AKM 7.62x39mm (curved banana mag, dark walnut/polymer furniture, slanted brake)
-    box(-30, -48, 64, 146, '#4f2c1a', 10); // dark walnut stock
+    // Iconic AKM 7.62x39mm (procedural walnut grain + stamped steel receiver)
+    box(-30, -48, 64, 146, GEO_PAT.walnut || '#4f2c1a', 10); // dark walnut stock
     g.fillStyle = 'rgba(255,255,255,.1)'; g.fillRect(-24, -40, 3, 128);
-    box(-36, -192, 72, 148, '#262830', 5); // stamped steel receiver
+    box(-36, -192, 72, 148, GEO_PAT.steel || '#262830', 5); // stamped steel receiver
     g.fillStyle = 'rgba(255,255,255,.2)'; g.fillRect(-33, -186, 2.5, 134);
     // Reciprocating steel AKM bolt carrier
     box(18, -158, 18, 48, '#0c0c10', 3);
@@ -2425,7 +2860,7 @@ function drawGun(w, h) {
     // Curved iconic AKM 30-rd banana magazine
     if (!(t > 0.18 && t < 0.72)) {
       g.save();
-      g.fillStyle = '#1b1c22';
+      g.fillStyle = GEO_PAT.carbon || '#1b1c22';
       g.beginPath();
       g.moveTo(-36, -168);
       g.quadraticCurveTo(-86, -158, -94, -84);
@@ -2438,7 +2873,7 @@ function drawGun(w, h) {
       g.restore();
     }
     // Lower walnut handguard + upper gas tube
-    box(-28, -326, 56, 136, '#5a321d', 6);
+    box(-28, -326, 56, 136, GEO_PAT.walnut || '#5a321d', 6);
     for (let y = -312; y < -204; y += 26) box(-18, y, 36, 7, '#22130b', 2);
     box(-11, -392, 22, 70, '#3f3f46', 3); // 7.62 barrel + gas block
     // Iconic slanted AKM muzzle brake
@@ -2653,6 +3088,8 @@ function drawLoop() {
     }
 
     if ((mode === 'match' || mode === 'practice') && live) {
+      drawProceduralRangeGrid(w, h, now);
+      drawAmbientMotes3D(w, h, now);
       for (const p of seen) {
         const [bx, by, bw, bh] = p.bbox;
         const x0 = mirrored ? vw - (bx + bw) : bx;
@@ -2662,6 +3099,7 @@ function drawLoop() {
 
         drawSkeleton(p, ox, oy, s, vw, mirrored, col, q ? 0.96 : 0.5);
         drawBrackets(X, Y, W, H, col, Boolean(q));
+        drawTargetBeacon3D(X, Y, W, col, Boolean(q), now);
 
         const labelY = Math.max(Y - 40, mode === 'practice' ? 104 : 68);
         const thrPct = Math.round(CONFIG.minMatchScore * 100);
@@ -2876,8 +3314,7 @@ function startMatch() {
   stopFire();
   tracks.clear();
   bullets.length = 0;
-  particles.length = 0;
-  shells.length = 0;
+  clearGeoPools();
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   shotFeedback = '';
@@ -2920,6 +3357,7 @@ function endMatch(winner) {
   stopFire();
   clearTimers();
   bullets.length = 0;
+  clearGeoPools();
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   updateTacUI();
@@ -2970,23 +3408,25 @@ function fire() {
   recoil.camX = clamp(recoil.camX + (Math.random() - 0.5) * 9 * rm, -18, 18);
   recoil.fov = Math.min(0.058, recoil.fov + 0.022 * rm);
 
-  // Eject spinning brass shell casing from receiver port (delayed for sniper bolt pull)
+  // Eject instanced 3D hexagonal brass shell casing from receiver port (delayed for sniper bolt pull)
   const w = window.innerWidth, h = window.innerHeight, isLand = w > h;
   const ejectShell = () => {
-    if (shells.length < 12 && !scoped) {
-      shells.push({
-        x: (isLand ? w * 0.77 : w * 0.76) + 12,
-        y: (isLand ? h * 0.87 : h * 0.82),
-        vx: (isSniper ? 3.2 : 3.8) + Math.random() * 3.0,
-        vy: -(5.4 + Math.random() * 2.8),
-        ang: Math.random() * Math.PI,
-        spin: 0.28 + Math.random() * 0.22,
-        life: 1
-      });
+    if (!scoped) {
+      spawnCasing3D(
+        (isLand ? w * 0.77 : w * 0.76) + 12,
+        (isLand ? h * 0.87 : h * 0.82),
+        isSniper
+      );
     }
   };
   if (isSniper) later(ejectShell, 380);
   else ejectShell();
+
+  // Instanced muzzle pressure shockwave ring
+  if (!scoped) {
+    const mz = getMuzzleScreenPos(w, h);
+    spawnShockRing(mz.x, mz.y, isSniper ? 52 : 34, 0.55, isSniper ? 0 : 1, isSniper ? 0.08 : 0.11);
+  }
 
   sfxShot();
   navigator.vibrate && navigator.vibrate(isSniper ? [32, 12, 18] : [18, 8, 12]);
@@ -3145,9 +3585,8 @@ function resetRoom(msg) {
   $('againOverlay').classList.add('hide');
   $('lobby').classList.remove('hide');
   $('msg').textContent = '';
-  shells.length = 0;
   bullets.length = 0;
-  particles.length = 0;
+  clearGeoPools();
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   shotFeedback = '';
@@ -3259,8 +3698,7 @@ async function openPractice() {
   tracks.clear();
   pracTargetHp.clear();
   bullets.length = 0;
-  particles.length = 0;
-  shells.length = 0;
+  clearGeoPools();
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   shotFeedback = '';
@@ -3301,9 +3739,8 @@ function closePractice() {
   clearTimers();
   live = false;
   mode = 'lobby';
-  shells.length = 0;
   bullets.length = 0;
-  particles.length = 0;
+  clearGeoPools();
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   shotFeedback = '';
@@ -3573,6 +4010,10 @@ $('zoomBtn').onclick = () => {
   const next = ZOOM_STEPS[(ZOOM_STEPS.indexOf(zoomLevel) + 1) % ZOOM_STEPS.length];
   applyZoom(next);
 };
+$('geoBtn').onclick = () => {
+  geoOn = !geoOn;
+  updateTacUI();
+};
 $('orientBtn').onclick = cycleOrientation;
 
 const toggleTune = () => $('tunePanel').classList.toggle('hide');
@@ -3604,6 +4045,7 @@ window.addEventListener('keydown', e => {
   else if (k === '2') { ensureAudio(); switchWeapon('sniper'); }
   else if (k === 'q') { ensureAudio(); switchWeapon(); }
   else if (k === 'e' || k === 'f') { ensureAudio(); toggleScope(); }
+  else if (k === 'g') { geoOn = !geoOn; updateTacUI(); }
   else if (k === 'r') { ensureAudio(); reload(); }
   else if (e.code === 'Space' && !e.repeat) {
     e.preventDefault();
