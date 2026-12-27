@@ -455,6 +455,8 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 <div id="screenFlash" class="hide"></div>
 
 <div id="tacBar" class="hide">
+  <button id="weaponBtn" class="active">AKM 7.62</button>
+  <button id="scopeBtn" class="hide">Scope Off</button>
   <button id="torchBtn">Light Off</button>
   <button id="nvBtn">NV Off</button>
   <button id="zoomBtn">1.0x Zoom</button>
@@ -695,12 +697,41 @@ const savedThresh = (() => {
   } catch { return 0.48; }
 })();
 
+const WEAPONS = {
+  akm: {
+    id: 'akm',
+    label: 'AKM 7.62',
+    mag: 30,
+    reloadMs: 1850,
+    fireGapMs: 100, // ~600 RPM authentic AKM cyclic rate
+    auto: true,
+    damage: { head: 34, body: 16, limb: 9 },
+    velocity: 715, // m/s scaled for crisp AR tracer feel
+    dropScale: 1.0,
+    recoilMul: 1.0,
+    scopeZoom: 1
+  },
+  sniper: {
+    id: 'sniper',
+    label: 'SNIPER .338',
+    mag: 5,
+    reloadMs: 2250,
+    fireGapMs: 1080, // bolt-action cycle delay
+    auto: false,
+    damage: { head: 100, body: 68, limb: 36 },
+    velocity: 1120, // flat hyper-velocity trajectory
+    dropScale: 0.42,
+    recoilMul: 1.8,
+    scopeZoom: 3.0
+  }
+};
+
 const CONFIG = {
   hp: 100,
-  damage: { head: 32, body: 14, limb: 7 },
-  mag: 30,
-  reloadMs: 1850,
-  fireGapMs: 95,
+  damage: WEAPONS.akm.damage,
+  mag: WEAPONS.akm.mag,
+  reloadMs: WEAPONS.akm.reloadMs,
+  fireGapMs: WEAPONS.akm.fireGapMs,
   minPoseScore: 0.18,
   minKpScore: 0.18,
   multiPoseMaxDim: 256,
@@ -761,19 +792,27 @@ let peer = null, name = '', isHost = false, code = '';
 let myProfile = null; // { regions, ratios, emb, dom, thumb, hasEmb }
 let players = [];
 const conns = {}, called = new Set();
-let ammo = 0, reloading = false, reloadAt = 0, live = false, playing = false;
+let activeWeapon = 'akm';
+const ammoByWeapon = { akm: WEAPONS.akm.mag, sniper: WEAPONS.sniper.mag };
+let ammo = WEAPONS.akm.mag, reloading = false, reloadAt = 0, live = false, playing = false;
+let scoped = false, preScopeZoom = 1, scopeBlink = 0, cyclingUntil = 0;
 let lastShot = 0, flash = 0, shotPulse = 0, hitAt = 0, hurtAt = 0, zoneText = '', shownHp = 100;
+let shotFeedback = '', shotFeedbackAt = 0;
 let held = null, timers = [], scanTimer = null, scanCountdown = 0, capturing = false;
-let audio = null, audioBus = null, shotNoiseBuf = null;
+let audio = null, audioBus = null, shotNoiseBuf = null, clipCurve = null;
 
 // Tactical night / range / orientation controls
 let torchOn = false, nvOn = false, zoomLevel = 1, hwZoom = false, hwTorch = false;
 let orientPref = 'auto'; // 'auto' | 'portrait' | 'landscape'
 const ZOOM_STEPS = [1, 1.5, 2];
 
-// Multi-axis spring recoil & brass shell casings
+// Multi-axis spring recoil, ejecting brass shells, live bullet tracers & impact sparks
 const recoil = { x: 0, y: 0, z: 0, rot: 0, bolt: 0, camX: 0, camY: 0, fov: 0 };
 const shells = [];
+const bullets = [];
+const particles = [];
+
+const curWep = () => WEAPONS[activeWeapon];
 
 // Live detections & Re-ID tracking memory
 let seen = [], seenAt = 0;
@@ -784,29 +823,39 @@ const say = t => $('status').textContent = t;
 const mine = () => peer && players.find(p => p.id === peer.id);
 
 /* =========================
-   AUDIO HELPERS (REALISTIC RIFLE SYNTH)
+   AUDIO HELPERS (REALISTIC AKM 7.62 & SNIPER .338 SYNTH)
 ========================= */
+function makeClipCurve(amount = 18) {
+  const n = 256, curve = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / n - 1;
+    curve[i] = Math.tanh(x * amount) / Math.tanh(amount);
+  }
+  return curve;
+}
+
 function ensureAudio() {
   if (!audio) {
     const AC = window.AudioContext || window.webkitAudioContext;
     if (AC) {
       audio = new AC();
-      // Master compressor so layered gunshot punch stays loud and crisp without clipping
+      // Master limiter/compressor so crunchy rifle blasts hit hard without speaker clipping
       const comp = audio.createDynamicsCompressor();
-      comp.threshold.value = -10;
-      comp.knee.value = 12;
-      comp.ratio.value = 6;
-      comp.attack.value = 0.002;
-      comp.release.value = 0.14;
+      comp.threshold.value = -9;
+      comp.knee.value = 10;
+      comp.ratio.value = 8;
+      comp.attack.value = 0.0015;
+      comp.release.value = 0.13;
       const master = audio.createGain();
-      master.gain.value = 0.95;
+      master.gain.value = 1.0;
       comp.connect(master).connect(audio.destination);
       audioBus = comp;
-      // Pre-generate 0.6s white noise buffer for zero-GC rapid fire
-      const len = Math.max(1, (audio.sampleRate * 0.6) | 0);
+      // Pre-generate 1.0s white noise buffer for zero-GC rapid fire & sniper echo
+      const len = Math.max(1, (audio.sampleRate * 1.0) | 0);
       shotNoiseBuf = audio.createBuffer(1, len, audio.sampleRate);
       const ch = shotNoiseBuf.getChannelData(0);
       for (let i = 0; i < len; i++) ch[i] = Math.random() * 2 - 1;
+      clipCurve = makeClipCurve(3.4);
     }
   }
   if (audio && audio.state === 'suspended') {
@@ -828,7 +877,7 @@ function beep(freq, dur = 0.08, type = 'triangle', vol = 0.08) {
   } catch {}
 }
 
-function noiseBurst(dur, filterType, startFreq, endFreq, vol, delay = 0, q = 1) {
+function noiseBurst(dur, filterType, startFreq, endFreq, vol, delay = 0, q = 1, saturate = false) {
   if (!audio || !shotNoiseBuf) return;
   try {
     const t0 = audio.currentTime + delay;
@@ -843,67 +892,141 @@ function noiseBurst(dur, filterType, startFreq, endFreq, vol, delay = 0, q = 1) 
     }
     const gNode = audio.createGain();
     gNode.gain.setValueAtTime(0.0001, t0);
-    gNode.gain.linearRampToValueAtTime(vol, t0 + 0.002);
-    gNode.gain.exponentialRampToValueAtTime(0.0008, t0 + dur);
-    src.connect(f).connect(gNode).connect(audioBus || audio.destination);
+    gNode.gain.linearRampToValueAtTime(vol, t0 + 0.0015);
+    gNode.gain.exponentialRampToValueAtTime(0.0007, t0 + dur);
+    if (saturate && clipCurve && audio.createWaveShaper) {
+      const shaper = audio.createWaveShaper();
+      shaper.curve = clipCurve;
+      src.connect(f).connect(shaper).connect(gNode).connect(audioBus || audio.destination);
+    } else {
+      src.connect(f).connect(gNode).connect(audioBus || audio.destination);
+    }
     src.start(t0);
     src.stop(t0 + dur + 0.02);
   } catch {}
 }
 
-function sfxShot() {
+function sfxAkmShot() {
   if (!audio || !shotNoiseBuf) return;
-  const jitter = 0.95 + Math.random() * 0.1;
+  const j = 0.94 + Math.random() * 0.12;
   const t0 = audio.currentTime;
   try {
-    // 1. Sub-bass chest punch (pitch-dropping body thump)
+    // 1. Iconic AKM gas-piston low-mid chest bark (165Hz -> 48Hz hard punch)
+    const punch = audio.createOscillator(), punchG = audio.createGain();
+    punch.type = 'sawtooth';
+    const lp = audio.createBiquadFilter();
+    lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(420 * j, t0);
+    lp.frequency.exponentialRampToValueAtTime(95, t0 + 0.085);
+    punch.frequency.setValueAtTime(168 * j, t0);
+    punch.frequency.exponentialRampToValueAtTime(44, t0 + 0.085);
+    punchG.gain.setValueAtTime(0.78, t0);
+    punchG.gain.exponentialRampToValueAtTime(0.001, t0 + 0.095);
+    punch.connect(lp).connect(punchG).connect(audioBus || audio.destination);
+    punch.start(t0);
+    punch.stop(t0 + 0.105);
+  } catch {}
+  // 2. Sharp supersonic 7.62 crack (instant explosive snap)
+  noiseBurst(0.022, 'highpass', 2600 * j, 1500, 0.95, 0, 0.7, true);
+  noiseBurst(0.042, 'bandpass', 3600 * j, 1700, 0.82, 0, 1.2, true);
+  // 3. Crunchy gritty 7.62x39 muzzle bark (waveshaper saturated)
+  noiseBurst(0.16, 'lowpass', 1450 * j, 200, 1.0, 0.002, 0.85, true);
+  noiseBurst(0.11, 'bandpass', 780 * j, 260, 0.72, 0.004, 1.1, true);
+  // 4. Heavy reciprocating steel AKM bolt-carrier clack (+38ms back, +64ms return)
+  noiseBurst(0.018, 'bandpass', 2100 * j, 1200, 0.42, 0.036, 4.0);
+  noiseBurst(0.020, 'bandpass', 3300 * j, 1900, 0.36, 0.062, 3.6);
+  // 5. Outdoor slapback echo tail
+  noiseBurst(0.32, 'bandpass', 560 * j, 170, 0.25, 0.055, 0.8);
+  noiseBurst(0.24, 'lowpass', 420 * j, 140, 0.16, 0.11, 0.7);
+}
+
+function sfxBoltCycle() {
+  // 4-part bolt-action cycle: lift -> pull -> brass clink -> lock home
+  noiseBurst(0.038, 'bandpass', 2900, 1600, 0.34, 0.26, 3.2);
+  noiseBurst(0.055, 'bandpass', 1900, 1100, 0.38, 0.38, 2.4);
+  setTimeout(() => beep(4200, 0.035, 'sine', 0.045), 420);
+  noiseBurst(0.050, 'bandpass', 2200, 1300, 0.36, 0.56, 2.6);
+  noiseBurst(0.035, 'highpass', 3100, 1800, 0.42, 0.68, 2.0);
+}
+
+function sfxSniperShot() {
+  if (!audio || !shotNoiseBuf) return;
+  const j = 0.96 + Math.random() * 0.08;
+  const t0 = audio.currentTime;
+  try {
+    // 1. Massive thunderous .338 sub-boom
     const sub = audio.createOscillator(), subG = audio.createGain();
     sub.type = 'triangle';
-    sub.frequency.setValueAtTime(195 * jitter, t0);
-    sub.frequency.exponentialRampToValueAtTime(42, t0 + 0.075);
-    subG.gain.setValueAtTime(0.85, t0);
-    subG.gain.exponentialRampToValueAtTime(0.001, t0 + 0.09);
+    sub.frequency.setValueAtTime(145 * j, t0);
+    sub.frequency.exponentialRampToValueAtTime(28, t0 + 0.22);
+    subG.gain.setValueAtTime(1.0, t0);
+    subG.gain.exponentialRampToValueAtTime(0.001, t0 + 0.26);
     sub.connect(subG).connect(audioBus || audio.destination);
     sub.start(t0);
-    sub.stop(t0 + 0.1);
+    sub.stop(t0 + 0.28);
   } catch {}
-  // 2. Supersonic transient crack (sharp mid-high snap)
-  noiseBurst(0.032, 'highpass', 2400 * jitter, 1400, 0.92, 0, 0.8);
-  noiseBurst(0.048, 'bandpass', 4100 * jitter, 2000, 0.72, 0, 1.4);
-  // 3. Muzzle blast body (punchy sweeping roar)
-  noiseBurst(0.18, 'lowpass', 1950 * jitter, 240, 0.95, 0.003, 0.7);
-  // 4. Metallic bolt carrier cycle clack
-  noiseBurst(0.022, 'bandpass', 3000 * jitter, 1800, 0.34, 0.032, 3.2);
-  // 5. Outdoor echo / tail
-  noiseBurst(0.38, 'bandpass', 620 * jitter, 180, 0.24, 0.045, 0.9);
+  // 2. Razor-sharp supersonic whip crack
+  noiseBurst(0.038, 'highpass', 2900 * j, 1100, 1.0, 0, 0.7, true);
+  noiseBurst(0.065, 'bandpass', 4300 * j, 1500, 0.9, 0, 1.0, true);
+  // 3. Saturated cannon-like muzzle blast
+  noiseBurst(0.36, 'lowpass', 2100 * j, 150, 1.0, 0.002, 0.75, true);
+  // 4. Rolling long-range canyon echo tail
+  noiseBurst(0.75, 'bandpass', 580 * j, 120, 0.32, 0.06, 0.75);
+  noiseBurst(0.55, 'lowpass', 360 * j, 100, 0.20, 0.22, 0.7);
+  // 5. Mechanical bolt cycle
+  setTimeout(sfxBoltCycle, 40);
+}
+
+function sfxShot() {
+  if (activeWeapon === 'sniper') sfxSniperShot();
+  else sfxAkmShot();
 }
 
 function sfxReload() {
-  // Mag out -> pause -> mag slam -> bolt rack
-  noiseBurst(0.07, 'bandpass', 2400, 900, 0.35, 0.02, 2.2);
-  noiseBurst(0.05, 'bandpass', 1500, 700, 0.28, 0.22, 1.6);
-  noiseBurst(0.09, 'bandpass', 2600, 1100, 0.45, 1.02, 2.0);
-  noiseBurst(0.045, 'highpass', 2800, 1600, 0.36, 1.62, 1.2);
-  noiseBurst(0.055, 'bandpass', 3600, 1900, 0.42, 1.72, 2.5);
+  if (activeWeapon === 'sniper') {
+    // Box mag out -> click -> box mag in -> heavy bolt lock
+    noiseBurst(0.06, 'bandpass', 2100, 900, 0.36, 0.04, 2.4);
+    noiseBurst(0.09, 'bandpass', 2500, 1200, 0.44, 0.95, 2.2);
+    noiseBurst(0.06, 'bandpass', 1800, 1000, 0.40, 1.48, 2.6);
+    noiseBurst(0.045, 'highpass', 3200, 1800, 0.42, 1.72, 2.0);
+  } else {
+    // Authentic AKM rock-and-lock curved mag + heavy steel charging handle rack
+    noiseBurst(0.075, 'bandpass', 2400, 880, 0.38, 0.02, 2.4);
+    noiseBurst(0.055, 'bandpass', 1600, 720, 0.30, 0.25, 1.8);
+    noiseBurst(0.085, 'bandpass', 2700, 1150, 0.46, 0.92, 2.2);
+    noiseBurst(0.05, 'bandpass', 1900, 980, 0.42, 1.38, 3.0);
+    noiseBurst(0.055, 'bandpass', 3400, 1800, 0.45, 1.54, 2.8);
+  }
 }
 
 function sfxHitConfirm(isHead) {
   if (isHead) {
-    beep(1320, 0.055, 'triangle', 0.12);
-    setTimeout(() => beep(1760, 0.075, 'sine', 0.11), 35);
+    beep(1380, 0.06, 'triangle', 0.14);
+    setTimeout(() => beep(1960, 0.09, 'sine', 0.12), 34);
   } else {
-    beep(740, 0.04, 'triangle', 0.08);
+    noiseBurst(0.025, 'bandpass', 1400, 600, 0.28, 0, 1.8);
+    beep(720, 0.04, 'triangle', 0.09);
   }
 }
 
 /* =========================
-   CAMERA, FLASHLIGHT, ZOOM & MODEL LOADING
+   CAMERA, WEAPON, SCOPE, FLASHLIGHT & ZOOM
 ========================= */
 function getVideoTrack() {
   return stream ? stream.getVideoTracks()[0] : null;
 }
 
 function updateTacUI() {
+  const wb = $('weaponBtn'), scb = $('scopeBtn');
+  if (wb) {
+    wb.textContent = curWep().label;
+    wb.classList.toggle('active', true);
+  }
+  if (scb) {
+    scb.classList.toggle('hide', activeWeapon !== 'sniper');
+    scb.textContent = scoped ? 'Scope ON' : 'Scope Off';
+    scb.classList.toggle('active', scoped);
+  }
   const tb = $('torchBtn'), nb = $('nvBtn'), zb = $('zoomBtn'), sb = $('scanLight');
   if (tb) {
     tb.textContent = torchOn ? (hwTorch ? 'Torch ON' : 'Fill ON') : 'Light Off';
@@ -923,6 +1046,46 @@ function updateTacUI() {
   }
   cam.classList.toggle('nv', nvOn);
   $('screenFlash').classList.toggle('hide', !(torchOn && !hwTorch && (mode === 'scan' || mode === 'match' || mode === 'practice')));
+}
+
+function switchWeapon(nextId) {
+  const target = nextId || (activeWeapon === 'akm' ? 'sniper' : 'akm');
+  if (!WEAPONS[target] || target === activeWeapon) return;
+  stopFire();
+  ammoByWeapon[activeWeapon] = ammo;
+  if (scoped) {
+    scoped = false;
+    applyZoom(preScopeZoom).catch(() => {});
+  }
+  activeWeapon = target;
+  ammo = ammoByWeapon[target];
+  reloading = false;
+  CONFIG.mag = curWep().mag;
+  CONFIG.reloadMs = curWep().reloadMs;
+  CONFIG.fireGapMs = curWep().fireGapMs;
+  CONFIG.damage = curWep().damage;
+  recoil.y = Math.max(recoil.y, 14);
+  recoil.rot = -0.14;
+  noiseBurst(0.045, 'bandpass', 2400, 1200, 0.25, 0, 2.2);
+  updateTacUI();
+}
+
+function toggleScope(force) {
+  if (activeWeapon !== 'sniper') {
+    if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); updateTacUI(); }
+    return;
+  }
+  const next = typeof force === 'boolean' ? force : !scoped;
+  if (next === scoped) return;
+  scoped = next;
+  if (scoped) {
+    preScopeZoom = zoomLevel;
+    applyZoom(WEAPONS.sniper.scopeZoom).catch(() => {});
+    beep(920, 0.035, 'sine', 0.05);
+  } else {
+    applyZoom(preScopeZoom).catch(() => {});
+  }
+  updateTacUI();
 }
 
 function inspectTrackCaps() {
@@ -1933,12 +2096,276 @@ function drawShells() {
   }
 }
 
-function drawGun(w, h) {
+/* =========================
+   BALLISTICS PHYSICS, BULLET TRACKING & IMPACT SPARKS
+========================= */
+function estimateRangeMeters(p) {
+  const vh = cam.videoHeight || 480;
+  const hFrac = p ? clamp(p.bbox[3] / vh, 0.08, 0.95) : 0.22;
+  // Approximate real standing human height (~1.72m) at mobile rear-cam vertical FOV (~52 deg)
+  const raw = 1.72 / (2 * hFrac * Math.tan((26 * Math.PI) / 180));
+  return clamp(Math.round(raw * zoomLevel), 4, 80);
+}
+
+function getMuzzleScreenPos(w, h) {
   const isLand = w > h;
-  // Sleek, compact first-person rifle size that leaves the target view wide open
+  if (scoped) return { x: w * 0.5, y: h * 0.54 };
+  if (activeWeapon === 'sniper') {
+    return { x: isLand ? w * 0.62 : w * 0.58, y: isLand ? h * 0.64 : h * 0.66 };
+  }
+  return { x: isLand ? w * 0.68 : w * 0.65, y: isLand ? h * 0.72 : h * 0.72 };
+}
+
+function spawnSparks(x, y, isHit, isHead) {
+  const count = isHit ? (isHead ? 12 : 8) : 5;
+  for (let i = 0; i < count; i++) {
+    if (particles.length >= 48) particles.shift();
+    const ang = Math.random() * Math.PI * 2;
+    const spd = (isHit ? 2.8 : 1.6) + Math.random() * (isHit ? 5.2 : 2.6);
+    particles.push({
+      x, y,
+      vx: Math.cos(ang) * spd,
+      vy: Math.sin(ang) * spd - (isHit ? 1.4 : 0.6),
+      size: isHead ? 3.2 : (isHit ? 2.6 : 2.0),
+      col: isHead ? '#ffffff' : (isHit ? '#ff173a' : '#d4d4d8'),
+      life: 1
+    });
+  }
+}
+
+function spawnBullet(w, h, target, wep) {
+  const start = getMuzzleScreenPos(w, h);
+  const now = Date.now();
+  const targetObj = target ? seen.find(p => p.tid === target.tid) : null;
+  const distM = targetObj ? estimateRangeMeters(targetObj) : (wep.id === 'sniper' ? 52 : 30);
+  // Visual flight time (snappy yet clearly trackable!)
+  const realSec = distM / wep.velocity;
+  const flightMs = clamp(distM * (wep.id === 'sniper' ? 2.2 : 3.4), 48, 220);
+  // Subtle physical gravity drop along arc (scaled by dropScale so sniper flies flatter)
+  const dropPx = clamp(0.5 * 9.81 * (distM / 22) * (distM / 22) * wep.dropScale * (scoped ? 2.1 : 1.2), 1.5, 22);
+  // Slight lateral bloom on rapid AKM fire (near-zero when scoped sniper)
+  const spread = wep.id === 'sniper' && scoped ? 1.2 : (3.5 + recoil.z * 7);
+  const endX = w * 0.5 + (Math.random() - 0.5) * spread;
+  const endY = h * 0.5 + (Math.random() - 0.5) * spread;
+
+  if (bullets.length >= 24) bullets.shift();
+  bullets.push({
+    sx: start.x, sy: start.y,
+    ex: endX, ey: endY,
+    bornAt: now,
+    flightMs,
+    dropPx,
+    distM,
+    realMs: Math.round(realSec * 1000),
+    wepId: wep.id,
+    target,
+    resolved: false
+  });
+}
+
+function resolveBulletImpact(b) {
+  b.resolved = true;
+  const endY = b.ey + b.dropPx * 0.35;
+  if (!b.target) {
+    spawnSparks(b.ex, endY, false, false);
+    shotFeedback = `${b.distM}m MISS`;
+    shotFeedbackAt = Date.now();
+    return;
+  }
+  const t = b.target;
+  const wep = WEAPONS[b.wepId] || WEAPONS.akm;
+  const isHead = t.z === 'head';
+  const dmg = wep.damage[t.z] || wep.damage.body;
+  hitAt = Date.now();
+  zoneText = isHead ? 'HEADSHOT' : t.z.toUpperCase();
+  shotFeedback = `${b.distM}m • -${dmg}`;
+  shotFeedbackAt = hitAt;
+  spawnSparks(b.ex, endY, true, isHead);
+  sfxHitConfirm(isHead);
+  if (!live || (mode !== 'practice' && mode !== 'match')) return;
+
+  if (mode === 'practice') {
+    const key = t.id.startsWith('prac:') ? t.id.slice(5) : (t.tid || 'self');
+    const cur = pracTargetHp.has(key) ? pracTargetHp.get(key) : CONFIG.hp;
+    const next = Math.max(0, cur - dmg);
+    pracStats.hits++;
+    if (isHead) pracStats.heads++;
+    if (next === 0) {
+      pracStats.kos++;
+      pracTargetHp.set(key, 0);
+      beep(980, 0.12, 'triangle', 0.12);
+      $('msg').textContent = `${isHead ? 'HEADSHOT ' : ''}KO • ${b.distM}m`;
+      later(() => {
+        pracTargetHp.set(key, CONFIG.hp);
+        if (mode === 'practice') $('msg').textContent = '';
+      }, 950);
+    } else {
+      pracTargetHp.set(key, next);
+    }
+    updatePracticeHud();
+  } else {
+    if (isHost) hostApplyHit(peer.id, t.id, t.z, wep.id);
+    else conns.host && conns.host.open && conns.host.send({ t: 'hit', id: t.id, z: t.z, w: wep.id });
+  }
+}
+
+function updateAndDrawBullets(now) {
+  for (let i = bullets.length - 1; i >= 0; i--) {
+    const b = bullets[i];
+    const p = clamp((now - b.bornAt) / b.flightMs, 0, 1);
+    const pTail = Math.max(0, p - (b.wepId === 'sniper' ? 0.42 : 0.28));
+
+    const posAt = u => ({
+      x: b.sx + (b.ex - b.sx) * u,
+      y: b.sy + (b.ey - b.sy) * u + b.dropPx * u * u
+    });
+    const head = posAt(p);
+    const tail = posAt(pTail);
+
+    // Outer glowing crimson/amber tracer wake
+    g.beginPath();
+    g.moveTo(tail.x, tail.y);
+    g.lineTo(head.x, head.y);
+    g.strokeStyle = b.wepId === 'sniper' ? 'rgba(255,23,58,.65)' : 'rgba(255,140,80,.55)';
+    g.lineWidth = b.wepId === 'sniper' ? 5.5 : 4;
+    g.stroke();
+
+    // Inner white-hot tracer core
+    g.beginPath();
+    g.moveTo(tail.x + (head.x - tail.x) * 0.35, tail.y + (head.y - tail.y) * 0.35);
+    g.lineTo(head.x, head.y);
+    g.strokeStyle = '#ffffff';
+    g.lineWidth = b.wepId === 'sniper' ? 2.4 : 1.8;
+    g.stroke();
+
+    // Live bullet tip dot
+    g.fillStyle = '#ffffff';
+    g.fillRect(head.x - 1.5, head.y - 1.5, 3, 3);
+
+    if (p >= 1) {
+      if (!b.resolved) resolveBulletImpact(b);
+      bullets.splice(i, 1);
+    }
+  }
+}
+
+function drawSparks() {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const pt = particles[i];
+    pt.x += pt.vx;
+    pt.y += pt.vy;
+    pt.vy += 0.22;
+    pt.vx *= 0.94;
+    pt.life -= 0.085;
+    if (pt.life <= 0) { particles.splice(i, 1); continue; }
+    g.globalAlpha = pt.life;
+    g.fillStyle = pt.col;
+    g.fillRect(pt.x - pt.size / 2, pt.y - pt.size / 2, pt.size, pt.size);
+  }
+  g.globalAlpha = 1;
+}
+
+function drawSniperScope(w, h, target, now) {
+  const cx = w / 2, cy = h / 2;
+  const r = Math.min(w, h) * 0.43;
+  // Subtle scope breathing sway
+  const sx = cx + Math.sin(now * 0.0016) * 3.5;
+  const sy = cy + Math.cos(now * 0.0031) * 2.5;
+  const targetObj = target ? seen.find(p => p.tid === target.tid) : (seen.length ? [...seen].sort((a, b) => b.bbox[3] - a.bbox[3])[0] : null);
+  const estDist = targetObj ? estimateRangeMeters(targetObj) : null;
+
+  // Brief post-shot scope blink
+  if (now < scopeBlink) {
+    g.fillStyle = 'rgba(0,0,0,.92)';
+    g.fillRect(0, 0, w, h);
+    return;
+  }
+
+  // Deep black vignette mask around circular scope lens (fast even-odd fill)
+  g.save();
+  g.beginPath();
+  g.rect(0, 0, w, h);
+  g.arc(cx, cy, r, 0, Math.PI * 2, true);
+  g.fillStyle = 'rgba(0,0,0,.96)';
+  g.fill('evenodd');
+
+  // Crisp lens bezel ring
+  g.strokeStyle = 'rgba(255,255,255,.32)';
+  g.lineWidth = 4;
+  g.beginPath(); g.arc(cx, cy, r + 2, 0, Math.PI * 2); g.stroke();
+  g.strokeStyle = target ? '#ff173a' : 'rgba(255,255,255,.78)';
+  g.lineWidth = 1.6;
+  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke();
+
+  // Clip reticle cleanly inside optical glass
+  g.beginPath(); g.arc(cx, cy, r - 2, 0, Math.PI * 2); g.clip();
+
+  // Subtle horizontal & vertical hairlines
+  g.strokeStyle = 'rgba(255,255,255,.68)';
+  g.lineWidth = 1.2;
+  g.beginPath();
+  g.moveTo(cx - r, sy); g.lineTo(sx - 18, sy);
+  g.moveTo(sx + 18, sy); g.lineTo(cx + r, sy);
+  g.moveTo(sx, cy - r); g.lineTo(sx, sy - 18);
+  g.moveTo(sx, sy + 18); g.lineTo(sx, cy + r);
+  g.stroke();
+
+  // Heavy outer stadia bars
+  g.strokeStyle = '#050507';
+  g.lineWidth = 4;
+  g.beginPath();
+  g.moveTo(cx - r, sy); g.lineTo(cx - r * 0.45, sy);
+  g.moveTo(cx + r * 0.45, sy); g.lineTo(cx + r, sy);
+  g.moveTo(sx, cy + r * 0.52); g.lineTo(sx, cy + r);
+  g.stroke();
+
+  // Mil-dot windage ticks
+  g.strokeStyle = 'rgba(255,255,255,.8)';
+  g.lineWidth = 1.3;
+  for (let i = -4; i <= 4; i++) {
+    if (i === 0) continue;
+    const tx = sx + i * (r * 0.085);
+    g.beginPath(); g.moveTo(tx, sy - (i % 2 === 0 ? 7 : 4)); g.lineTo(tx, sy + (i % 2 === 0 ? 7 : 4)); g.stroke();
+  }
+
+  // Bullet-drop holdover ticks (15m, 30m, 45m, 60m)
+  const drops = [['15', 0.09], ['30', 0.19], ['45', 0.30], ['60', 0.43]];
+  g.font = 'bold 9px sans-serif';
+  g.fillStyle = 'rgba(255,255,255,.72)';
+  g.textAlign = 'left';
+  for (const [label, frac] of drops) {
+    const ty = sy + r * frac;
+    g.strokeStyle = 'rgba(255,23,58,.85)';
+    g.beginPath(); g.moveTo(sx - 10, ty); g.lineTo(sx + 10, ty); g.stroke();
+    g.fillText(label + 'm', sx + 14, ty + 3);
+  }
+
+  // Center illuminated crimson/white precision dot
+  g.fillStyle = target ? '#ff173a' : '#ff3b5c';
+  g.beginPath(); g.arc(sx, sy, target ? 3.5 : 2.6, 0, Math.PI * 2); g.fill();
+  g.fillStyle = '#ffffff';
+  g.beginPath(); g.arc(sx, sy, 1.2, 0, Math.PI * 2); g.fill();
+
+  // Rangefinder & chamber status readout inside scope
+  g.font = 'bold 11px "Chakra Petch", sans-serif';
+  g.textAlign = 'center';
+  g.fillStyle = target ? '#ff3b5c' : '#ffffff';
+  g.fillText(estDist ? `RANGE ${estDist}m` : 'RANGE ---', cx, cy - r * 0.72);
+  const statusTxt = reloading ? 'RELOADING' : (now < cyclingUntil ? 'CYCLING BOLT…' : (ammo === 0 ? 'EMPTY' : `3.0x • ${target ? target.z.toUpperCase() : 'READY'}`));
+  g.fillStyle = (reloading || now < cyclingUntil || ammo === 0) ? '#ff8fa3' : 'rgba(255,255,255,.82)';
+  g.fillText(statusTxt, cx, cy + r * 0.78);
+  g.textAlign = 'left';
+  g.restore();
+}
+
+function drawGun(w, h) {
+  if (scoped) return;
+  const isLand = w > h;
+  const isSniper = activeWeapon === 'sniper';
+  // Sleek, compact first-person scale leaving target view wide open
   const s = isLand
-    ? Math.min(w / 960, h / 480) * 0.56
-    : Math.min(w / 440, h / 820) * 0.62;
+    ? Math.min(w / 960, h / 480) * (isSniper ? 0.54 : 0.56)
+    : Math.min(w / 440, h / 820) * (isSniper ? 0.58 : 0.62);
   const now = Date.now();
   const t = reloading ? Math.min(1, (now - reloadAt) / CONFIG.reloadMs) : 0;
   const dip = Math.sin(t * Math.PI);
@@ -1957,82 +2384,92 @@ function drawGun(w, h) {
   g.scale(s * kickScale, s * kickScale);
   g.rotate((isLand ? -0.34 : -0.31) + recoil.rot + dip * 0.44);
 
-  // Rear stock & buffer tube
-  box(-32, -48, 68, 145, '#25262d', 10);
-  g.fillStyle = 'rgba(255,255,255,.16)';
-  g.fillRect(-26, -42, 3, 128);
-
-  // Lower & upper receiver
-  box(-38, -196, 76, 152, '#2d2f38', 6);
-  g.fillStyle = 'rgba(255,255,255,.22)';
-  g.fillRect(-35, -190, 2.5, 138);
-
-  // Animated bolt carrier / ejection port blowback
-  box(18, -158, 18, 48, '#101014', 3);
-  const boltOffset = recoil.bolt * 22;
-  box(20, -154 + boltOffset, 14, 24, '#71717a', 2);
-
-  // Magazine (drops out during reload window)
-  if (!(t > 0.18 && t < 0.72)) {
-    box(-74, -172, 42, 108, '#1c1d24', 7);
-    g.fillStyle = '#ff173a';
-    g.fillRect(-66, -152, 26, 3); // tactical red mag band
+  if (isSniper) {
+    // Tactical .338 Bolt-Action Sniper Chassis
+    box(-28, -50, 62, 150, '#1f2026', 10); // chassis stock
+    box(-32, -196, 64, 150, '#272932', 5); // long action receiver
+    // Straight box mag
+    if (!(t > 0.18 && t < 0.72)) {
+      box(-58, -166, 28, 76, '#15161c', 4);
+      g.fillStyle = '#ff173a'; g.fillRect(-52, -148, 16, 2.5);
+    }
+    // Bolt handle + cycling animation
+    const boltPull = recoil.bolt * 26;
+    box(22, -138 + boltPull, 28, 10, '#a1a1aa', 4);
+    box(44, -142 + boltPull, 12, 18, '#18181d', 5);
+    // Long fluted barrel + suppressor
+    box(-20, -340, 40, 148, '#2b2d37', 5);
+    box(-10, -452, 20, 118, '#52525b', 3);
+    box(-16, -502, 32, 56, '#15161c', 6); // heavy suppressor
+    g.fillStyle = '#ff173a'; g.fillRect(-15, -456, 30, 2.5);
+    // Variable optical scope tube mounted on rail
+    box(-18, -226, 36, 106, '#0d0d12', 10);
+    g.strokeStyle = 'rgba(255,255,255,.36)'; g.lineWidth = 1.6;
+    g.strokeRect(-16, -222, 32, 98);
+    g.fillStyle = '#ff173a'; g.fillRect(-14, -182, 28, 3);
+    // Grip & gloves
+    box(16, -104, 30, 74, '#16171d', 8);
+    box(14, -92, 54, 52, '#24242b', 16);
+    box(-44, -278, 38, 52, '#24242b', 15);
+    box(38, -60, 64, 175, '#111115', 20);
+    box(-88, -252, 54, 340, '#111115', 22);
+  } else {
+    // Iconic AKM 7.62x39mm (curved banana mag, dark walnut/polymer furniture, slanted brake)
+    box(-30, -48, 64, 146, '#4f2c1a', 10); // dark walnut stock
+    g.fillStyle = 'rgba(255,255,255,.1)'; g.fillRect(-24, -40, 3, 128);
+    box(-36, -192, 72, 148, '#262830', 5); // stamped steel receiver
+    g.fillStyle = 'rgba(255,255,255,.2)'; g.fillRect(-33, -186, 2.5, 134);
+    // Reciprocating steel AKM bolt carrier
+    box(18, -158, 18, 48, '#0c0c10', 3);
+    box(20, -154 + recoil.bolt * 24, 14, 24, '#a1a1aa', 2);
+    // Curved iconic AKM 30-rd banana magazine
+    if (!(t > 0.18 && t < 0.72)) {
+      g.save();
+      g.fillStyle = '#1b1c22';
+      g.beginPath();
+      g.moveTo(-36, -168);
+      g.quadraticCurveTo(-86, -158, -94, -84);
+      g.lineTo(-60, -76);
+      g.quadraticCurveTo(-50, -124, -26, -138);
+      g.closePath();
+      g.fill();
+      g.strokeStyle = 'rgba(255,23,58,.75)'; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(-78, -110); g.lineTo(-50, -102); g.stroke();
+      g.restore();
+    }
+    // Lower walnut handguard + upper gas tube
+    box(-28, -326, 56, 136, '#5a321d', 6);
+    for (let y = -312; y < -204; y += 26) box(-18, y, 36, 7, '#22130b', 2);
+    box(-11, -392, 22, 70, '#3f3f46', 3); // 7.62 barrel + gas block
+    // Iconic slanted AKM muzzle brake
+    g.fillStyle = '#1e1f26';
+    g.beginPath();
+    g.moveTo(-14, -392); g.lineTo(14, -392); g.lineTo(14, -424); g.lineTo(-14, -412);
+    g.closePath(); g.fill();
+    g.fillStyle = '#ff173a'; g.fillRect(-14, -394, 28, 2.5);
+    // Low-profile glowing red dot optic
+    box(-20, -180, 40, 56, '#14151a', 10);
+    g.strokeStyle = 'rgba(255,255,255,.42)'; g.lineWidth = 1.5; g.strokeRect(-13, -171, 26, 32);
+    g.strokeStyle = 'rgba(255,23,58,.38)'; g.lineWidth = 4.5;
+    g.beginPath(); g.arc(0, -155, 6.8, 0, Math.PI * 2); g.stroke();
+    g.strokeStyle = '#ff173a'; g.lineWidth = 1.6;
+    g.beginPath(); g.arc(0, -155, 6.8, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = '#ffffff'; g.beginPath(); g.arc(0, -155, 2.2, 0, Math.PI * 2); g.fill();
+    // AKM pistol grip + gloves & sleeves
+    box(16, -104, 34, 76, '#3d2214', 8);
+    box(16, -94, 56, 52, '#24242b', 16);
+    box(-50, -286, 42, 54, '#24242b', 15);
+    box(42, -62, 64, 175, '#111115', 20);
+    box(-96, -260, 56, 350, '#111115', 22);
   }
-
-  // Pistol grip & trigger guard
-  box(18, -104, 34, 78, '#1a1b20', 9);
-
-  // Free-float handguard & vented barrel shroud
-  box(-30, -338, 60, 146, '#32343e', 5);
-  for (let y = -322; y < -208; y += 28) {
-    box(-19, y, 38, 8, '#0c0c10', 2);
-  }
-  // Top Picatinny rail highlight
-  g.fillStyle = 'rgba(255,255,255,.24)';
-  for (let y = -332; y < -196; y += 20) g.fillRect(-7, y, 14, 3);
-
-  // Heavy barrel + tactical suppressor / muzzle brake
-  box(-10, -396, 20, 62, '#52525b', 3);
-  box(-17, -432, 34, 40, '#1e1f26', 6);
-  g.fillStyle = 'rgba(255,255,255,.24)';
-  g.fillRect(-13, -428, 3, 30);
-  g.fillStyle = '#ff173a';
-  g.fillRect(-16, -400, 32, 2.5);
-
-  // Holographic sight housing + fast layered red optic reticle (no slow shadowBlur)
-  box(-22, -182, 44, 62, '#14151a', 12);
-  g.strokeStyle = 'rgba(255,255,255,.45)';
-  g.lineWidth = 1.6;
-  g.strokeRect(-14, -172, 28, 36);
-  g.strokeStyle = 'rgba(255,23,58,.38)';
-  g.lineWidth = 5;
-  g.beginPath();
-  g.arc(0, -154, 7.5, 0, Math.PI * 2);
-  g.stroke();
-  g.strokeStyle = '#ff173a';
-  g.lineWidth = 1.8;
-  g.beginPath();
-  g.arc(0, -154, 7.5, 0, Math.PI * 2);
-  g.stroke();
-  g.fillStyle = '#ffffff';
-  g.beginPath();
-  g.arc(0, -154, 2.4, 0, Math.PI * 2);
-  g.fill();
-
-  // Front iron post
-  box(-11, -330, 22, 12, '#18181d', 2);
-
-  // Gloves & tactical black sleeves
-  box(16, -94, 58, 54, '#24242b', 16);
-  box(-52, -296, 44, 56, '#24242b', 15);
-  box(42, -62, 66, 175, '#111115', 20);
-  box(-98, -268, 58, 355, '#111115', 22);
 
   // Muzzle flash (white-hot core + spiked crimson outer flare)
   if (now < flash) {
     g.save();
-    g.translate(0, -442);
+    g.translate(0, isSniper ? -512 : -428);
     g.globalCompositeOperation = 'lighter';
+    const scaleF = isSniper ? 1.35 : 1.0;
+    g.scale(scaleF, scaleF);
     g.fillStyle = '#ff173a';
     g.beginPath();
     const spikes = 16;
@@ -2228,12 +2665,13 @@ function drawLoop() {
 
         const labelY = Math.max(Y - 40, mode === 'practice' ? 104 : 68);
         const thrPct = Math.round(CONFIG.minMatchScore * 100);
+        const distM = estimateRangeMeters(p);
         const label = q ? `${q.name}  ${q.hp} HP` : 'Unrecognized';
         const sub = (mode === 'practice' && practiceKind === 'any')
-          ? `Full-body ${p.parts.full ? 'locked' : 'partial'}`
-          : q ? `Re-ID ${Math.round((p.conf || 0) * 100)}% (thr ${thrPct}%)`
-              : `Best ${Math.round((p.rawBest || 0) * 100)}% < ${thrPct}%`;
-        const boxW = Math.max(142, Math.min(196, W));
+          ? `${distM}m • Full-body ${p.parts.full ? 'locked' : 'partial'}`
+          : q ? `${distM}m • Re-ID ${Math.round((p.conf || 0) * 100)}% (thr ${thrPct}%)`
+              : `${distM}m • Best ${Math.round((p.rawBest || 0) * 100)}% < ${thrPct}%`;
+        const boxW = Math.max(146, Math.min(204, W));
 
         g.fillStyle = 'rgba(5,5,8,.88)';
         g.fillRect(X, labelY, boxW, 36);
@@ -2253,32 +2691,43 @@ function drawLoop() {
         }
       }
 
-      // Crosshair with fast double-stroke glow (zero shadowBlur lag)
       const target = aimed();
-      const gap = 10 + recoil.z * 24;
+      const targetObj = target ? seen.find(p => p.tid === target.tid) : null;
       const cx = w / 2, cy = h / 2;
-      g.beginPath();
-      for (const [a, b] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-        g.moveTo(cx + a * gap, cy + b * gap);
-        g.lineTo(cx + a * (gap + 13), cy + b * (gap + 13));
-      }
-      if (target) {
-        g.strokeStyle = 'rgba(255,23,58,.36)';
-        g.lineWidth = 6.5;
+
+      // Live ballistic tracers & impact sparks (visible both hip-fire and inside scope)
+      updateAndDrawBullets(now);
+      drawSparks();
+
+      if (scoped) {
+        drawSniperScope(w, h, target, now);
+      } else {
+        // Crosshair with fast double-stroke glow (zero shadowBlur lag)
+        const gap = 10 + recoil.z * 24;
+        g.beginPath();
+        for (const [a, b] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+          g.moveTo(cx + a * gap, cy + b * gap);
+          g.lineTo(cx + a * (gap + 13), cy + b * (gap + 13));
+        }
+        if (target) {
+          g.strokeStyle = 'rgba(255,23,58,.36)';
+          g.lineWidth = 6.5;
+          g.stroke();
+        }
+        g.strokeStyle = target ? '#ff173a' : '#ffffff';
+        g.lineWidth = target ? 2.6 : 2;
         g.stroke();
-      }
-      g.strokeStyle = target ? '#ff173a' : '#ffffff';
-      g.lineWidth = target ? 2.6 : 2;
-      g.stroke();
-      if (target) {
-        g.fillStyle = target.z === 'head' ? '#ffffff' : '#ff3b5c';
-        g.font = 'bold 11px sans-serif';
-        g.textAlign = 'center';
-        g.fillText(target.z.toUpperCase(), cx, cy - gap - 16);
-        g.textAlign = 'left';
+        if (target) {
+          const td = targetObj ? ` • ${estimateRangeMeters(targetObj)}m` : '';
+          g.fillStyle = target.z === 'head' ? '#ffffff' : '#ff3b5c';
+          g.font = 'bold 11px sans-serif';
+          g.textAlign = 'center';
+          g.fillText(target.z.toUpperCase() + td, cx, cy - gap - 16);
+          g.textAlign = 'left';
+        }
       }
 
-      // Hitmarker (fast layered stroke)
+      // Hitmarker (fast layered stroke, crisp in both hip-fire and scope)
       if (now - hitAt < 240) {
         g.beginPath();
         for (const a of [-1, 1]) for (const b of [-1, 1]) {
@@ -2296,8 +2745,25 @@ function drawLoop() {
         g.fillText(zoneText, cx + 24, cy - 20);
       }
 
-      drawGun(w, h);
-      drawShells();
+      // Distance / damage shot confirmation badge
+      if (shotFeedback && now - shotFeedbackAt < 950) {
+        const isMiss = shotFeedback.includes('MISS');
+        const fy = scoped ? cy + Math.min(w, h) * 0.24 : cy + 44;
+        g.font = 'bold 12px "Chakra Petch", sans-serif';
+        g.textAlign = 'center';
+        g.globalAlpha = clamp(1 - (now - shotFeedbackAt) / 950, 0, 1);
+        g.fillStyle = '#000';
+        g.fillText(shotFeedback, cx + 1, fy + 1);
+        g.fillStyle = isMiss ? '#d4d4d8' : '#ff3b5c';
+        g.fillText(shotFeedback, cx, fy);
+        g.globalAlpha = 1;
+        g.textAlign = 'left';
+      }
+
+      if (!scoped) {
+        drawGun(w, h);
+        drawShells();
+      }
 
       // Subtle firing shock edge flash
       if (shotPulse > 0.05) {
@@ -2317,14 +2783,20 @@ function drawLoop() {
         g.fillRect(0, 0, w, h);
       }
 
-      // Fast crisp ammo counter (no slow shadowBlur)
+      // Fast crisp weapon + ammo counter (no slow shadowBlur)
+      const wep = curWep();
+      const cycling = now < cyclingUntil && activeWeapon === 'sniper';
+      const ammoTxt = reloading ? 'RELOADING…' : (cycling ? 'CYCLING…' : `${ammo} / ${wep.mag}`);
       const ammoY = (w > h && h < 560) ? h - 62 : h - 42;
-      g.font = 'bold 22px "Chakra Petch", sans-serif';
       g.textAlign = 'center';
+      g.font = 'bold 10px "Chakra Petch", sans-serif';
+      g.fillStyle = 'rgba(255,255,255,.72)';
+      g.fillText(wep.label + (scoped ? ' • 3.0x' : ''), cx, ammoY - 22);
+      g.font = 'bold 22px "Chakra Petch", sans-serif';
       g.fillStyle = '#000';
-      g.fillText(reloading ? 'RELOADING…' : `${ammo} / ${CONFIG.mag}`, cx + 1, ammoY + 1);
-      g.fillStyle = reloading ? '#ff3b5c' : '#ffffff';
-      g.fillText(reloading ? 'RELOADING…' : `${ammo} / ${CONFIG.mag}`, cx, ammoY);
+      g.fillText(ammoTxt, cx + 1, ammoY + 1);
+      g.fillStyle = (reloading || cycling || ammo === 0) ? '#ff3b5c' : '#ffffff';
+      g.fillText(ammoTxt, cx, ammoY);
       g.textAlign = 'left';
     }
   }
@@ -2403,8 +2875,20 @@ function startMatch() {
   clearTimers();
   stopFire();
   tracks.clear();
+  bullets.length = 0;
+  particles.length = 0;
+  shells.length = 0;
+  if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
+  cyclingUntil = 0;
+  shotFeedback = '';
+  ammoByWeapon.akm = WEAPONS.akm.mag;
+  ammoByWeapon.sniper = WEAPONS.sniper.mag;
+  CONFIG.mag = curWep().mag;
+  CONFIG.reloadMs = curWep().reloadMs;
+  CONFIG.fireGapMs = curWep().fireGapMs;
+  CONFIG.damage = curWep().damage;
   mode = 'match';
-  ammo = CONFIG.mag;
+  ammo = ammoByWeapon[activeWeapon];
   reloading = false;
   live = false;
   playing = true;
@@ -2435,86 +2919,78 @@ function endMatch(winner) {
   live = playing = false;
   stopFire();
   clearTimers();
+  bullets.length = 0;
+  if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
+  cyclingUntil = 0;
+  updateTacUI();
   const w = players.find(p => p.id === winner);
   $('msg').textContent = winner === (peer && peer.id) ? 'You win!' : `${w ? w.name : 'Nobody'} wins`;
   if (isHost) $('againOverlay').classList.remove('hide');
 }
 
 function reload() {
-  if (!live || reloading || ammo === CONFIG.mag) return;
+  const wep = curWep();
+  if (!live || reloading || ammo === wep.mag) return;
+  const relWep = wep.id;
   reloading = true;
   reloadAt = Date.now();
   sfxReload();
   later(() => {
-    ammo = CONFIG.mag;
+    if (!reloading || activeWeapon !== relWep) return;
+    ammo = wep.mag;
+    ammoByWeapon[relWep] = wep.mag;
     reloading = false;
-  }, CONFIG.reloadMs);
+  }, wep.reloadMs);
 }
 
 function fire() {
-  if (!live || reloading || Date.now() - lastShot < CONFIG.fireGapMs - 10) return;
+  const wep = curWep();
+  const now = Date.now();
+  if (!live || reloading || now < cyclingUntil || now - lastShot < wep.fireGapMs - 10) return;
   if (!ammo) return reload();
-  lastShot = Date.now();
+  lastShot = now;
   ammo--;
-  flash = lastShot + 68;
-  shotPulse = 1;
-
-  // Multi-axis spring recoil kick + bolt blowback + camera punch
-  recoil.z = Math.min(1.55, recoil.z + 0.92);
-  recoil.y = Math.min(54, recoil.y + 30 + Math.random() * 10);
-  recoil.x = clamp(recoil.x + 12 + (Math.random() - 0.5) * 14, -22, 34);
-  recoil.rot = clamp(recoil.rot + 0.09 + (Math.random() - 0.45) * 0.04, -0.05, 0.24);
-  recoil.bolt = 1;
-  recoil.camY = clamp(recoil.camY - 9 - Math.random() * 4, -22, 6);
-  recoil.camX = clamp(recoil.camX + (Math.random() - 0.5) * 10, -14, 14);
-  recoil.fov = Math.min(0.042, recoil.fov + 0.024);
-
-  // Eject spinning brass shell casing from receiver port
-  const w = window.innerWidth, h = window.innerHeight, isLand = w > h;
-  if (shells.length < 12) {
-    shells.push({
-      x: (isLand ? w * 0.77 : w * 0.76) + 12,
-      y: (isLand ? h * 0.87 : h * 0.82),
-      vx: 3.8 + Math.random() * 3.0,
-      vy: -(5.4 + Math.random() * 2.8),
-      ang: Math.random() * Math.PI,
-      spin: 0.28 + Math.random() * 0.22,
-      life: 1
-    });
+  ammoByWeapon[wep.id] = ammo;
+  const isSniper = wep.id === 'sniper';
+  flash = now + (isSniper ? 92 : 68);
+  shotPulse = isSniper ? 1.25 : 1;
+  if (isSniper) {
+    cyclingUntil = now + wep.fireGapMs;
+    if (scoped) scopeBlink = now + 95;
   }
+
+  // Multi-axis spring recoil kick + bolt blowback + camera punch (scaled by weapon)
+  const rm = wep.recoilMul || 1;
+  recoil.z = Math.min(2.1, recoil.z + 0.88 * rm);
+  recoil.y = Math.min(68, recoil.y + (28 + Math.random() * 9) * rm);
+  recoil.x = clamp(recoil.x + (11 + (Math.random() - 0.5) * 14) * rm, -28, 42);
+  recoil.rot = clamp(recoil.rot + (0.085 + (Math.random() - 0.45) * 0.035) * rm, -0.06, 0.30);
+  recoil.bolt = 1;
+  recoil.camY = clamp(recoil.camY - (8.5 + Math.random() * 3.5) * rm, -28, 6);
+  recoil.camX = clamp(recoil.camX + (Math.random() - 0.5) * 9 * rm, -18, 18);
+  recoil.fov = Math.min(0.058, recoil.fov + 0.022 * rm);
+
+  // Eject spinning brass shell casing from receiver port (delayed for sniper bolt pull)
+  const w = window.innerWidth, h = window.innerHeight, isLand = w > h;
+  const ejectShell = () => {
+    if (shells.length < 12 && !scoped) {
+      shells.push({
+        x: (isLand ? w * 0.77 : w * 0.76) + 12,
+        y: (isLand ? h * 0.87 : h * 0.82),
+        vx: (isSniper ? 3.2 : 3.8) + Math.random() * 3.0,
+        vy: -(5.4 + Math.random() * 2.8),
+        ang: Math.random() * Math.PI,
+        spin: 0.28 + Math.random() * 0.22,
+        life: 1
+      });
+    }
+  };
+  if (isSniper) later(ejectShell, 380);
+  else ejectShell();
 
   sfxShot();
-  navigator.vibrate && navigator.vibrate([18, 8, 12]);
-  const t = aimed();
-  if (t) {
-    hitAt = lastShot;
-    zoneText = t.z === 'head' ? 'HEADSHOT' : t.z.toUpperCase();
-    sfxHitConfirm(t.z === 'head');
-    if (mode === 'practice') {
-      const dmg = CONFIG.damage[t.z] || CONFIG.damage.body;
-      const key = t.id.startsWith('prac:') ? t.id.slice(5) : (t.tid || 'self');
-      const cur = pracTargetHp.has(key) ? pracTargetHp.get(key) : CONFIG.hp;
-      const next = Math.max(0, cur - dmg);
-      pracStats.hits++;
-      if (t.z === 'head') pracStats.heads++;
-      if (next === 0) {
-        pracStats.kos++;
-        pracTargetHp.set(key, 0);
-        beep(980, 0.12);
-        $('msg').textContent = 'Target KO! Respawning…';
-        later(() => {
-          pracTargetHp.set(key, CONFIG.hp);
-          if (mode === 'practice') $('msg').textContent = '';
-        }, 900);
-      } else {
-        pracTargetHp.set(key, next);
-      }
-      updatePracticeHud();
-    } else {
-      if (isHost) hostApplyHit(peer.id, t.id, t.z);
-      else conns.host && conns.host.open && conns.host.send({ t: 'hit', id: t.id, z: t.z });
-    }
-  }
+  navigator.vibrate && navigator.vibrate(isSniper ? [32, 12, 18] : [18, 8, 12]);
+  spawnBullet(w, h, aimed(), wep);
   if (!ammo) reload();
 }
 
@@ -2543,15 +3019,19 @@ function hostCheckEnd() {
     endMatch(w);
   }
 }
-function hostApplyHit(shooterId, targetId, z) {
+const lastSniperHitByPeer = new Map();
+function hostApplyHit(shooterId, targetId, z, wepId = 'akm') {
   if (!playing || shooterId === targetId) return;
   const now = Date.now();
-  if (now - (lastHitByPeer.get(shooterId) || 0) < CONFIG.fireGapMs - 30) return;
+  const wep = WEAPONS[wepId] || WEAPONS.akm;
+  if (now - (lastHitByPeer.get(shooterId) || 0) < WEAPONS.akm.fireGapMs - 30) return;
+  if (wep.id === 'sniper' && now - (lastSniperHitByPeer.get(shooterId) || 0) < WEAPONS.sniper.fireGapMs - 30) return;
   const shooter = players.find(p => p.id === shooterId);
   const target = players.find(p => p.id === targetId);
   if (!shooter || shooter.hp <= 0 || !target || target.hp <= 0) return;
   lastHitByPeer.set(shooterId, now);
-  const dmg = CONFIG.damage[z] || CONFIG.damage.body;
+  if (wep.id === 'sniper') lastSniperHitByPeer.set(shooterId, now);
+  const dmg = wep.damage[z] || wep.damage.body;
   players = players.map(p => p === target ? { ...p, hp: Math.max(0, p.hp - dmg) } : p);
   hostBroadcast(false);
   hostCheckEnd();
@@ -2583,7 +3063,7 @@ function hostWire(c) {
       hostBroadcast(true);
     }
     if (m.t === 'hit' && conns[c.peer]) {
-      hostApplyHit(c.peer, m.id, m.z);
+      hostApplyHit(c.peer, m.id, m.z, m.w);
     }
   });
   c.on('close', () => {
@@ -2666,6 +3146,14 @@ function resetRoom(msg) {
   $('lobby').classList.remove('hide');
   $('msg').textContent = '';
   shells.length = 0;
+  bullets.length = 0;
+  particles.length = 0;
+  if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
+  cyclingUntil = 0;
+  shotFeedback = '';
+  ammoByWeapon.akm = WEAPONS.akm.mag;
+  ammoByWeapon.sniper = WEAPONS.sniper.mag;
+  ammo = ammoByWeapon[activeWeapon];
   updateTacUI();
   if (msg) say(msg);
 }
@@ -2770,9 +3258,21 @@ async function openPractice() {
   stopFire();
   tracks.clear();
   pracTargetHp.clear();
+  bullets.length = 0;
+  particles.length = 0;
+  shells.length = 0;
+  if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
+  cyclingUntil = 0;
+  shotFeedback = '';
+  ammoByWeapon.akm = WEAPONS.akm.mag;
+  ammoByWeapon.sniper = WEAPONS.sniper.mag;
+  CONFIG.mag = curWep().mag;
+  CONFIG.reloadMs = curWep().reloadMs;
+  CONFIG.fireGapMs = curWep().fireGapMs;
+  CONFIG.damage = curWep().damage;
   pracStats = { hits: 0, heads: 0, kos: 0 };
   mode = 'practice';
-  ammo = CONFIG.mag;
+  ammo = ammoByWeapon[activeWeapon];
   reloading = false;
   live = true;
   playing = false;
@@ -2802,6 +3302,11 @@ function closePractice() {
   live = false;
   mode = 'lobby';
   shells.length = 0;
+  bullets.length = 0;
+  particles.length = 0;
+  if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
+  cyclingUntil = 0;
+  shotFeedback = '';
   $('tacBar').classList.add('hide');
   $('practiceBar').classList.add('hide');
   $('telemetry').classList.add('hide');
@@ -3057,11 +3562,14 @@ $('pracAny').onclick = () => setPracticeKind('any');
 $('pracProf').onclick = () => setPracticeKind('profile');
 $('pracFlip').onclick = () => startCamera(facing === 'environment' ? 'user' : 'environment').catch(() => {});
 
+$('weaponBtn').onclick = () => { ensureAudio(); switchWeapon(); };
+$('scopeBtn').onclick = () => { ensureAudio(); toggleScope(); };
 const toggleTorch = () => applyTorch(!torchOn);
 $('torchBtn').onclick = toggleTorch;
 $('scanLight').onclick = toggleTorch;
 $('nvBtn').onclick = () => { nvOn = !nvOn; updateTacUI(); };
 $('zoomBtn').onclick = () => {
+  if (scoped) { toggleScope(false); return; }
   const next = ZOOM_STEPS[(ZOOM_STEPS.indexOf(zoomLevel) + 1) % ZOOM_STEPS.length];
   applyZoom(next);
 };
@@ -3081,10 +3589,36 @@ $('fire').onpointerdown = e => {
   e.target.setPointerCapture(e.pointerId);
   stopFire();
   fire();
-  held = setInterval(fire, CONFIG.fireGapMs);
+  const wep = curWep();
+  if (wep.auto) held = setInterval(fire, wep.fireGapMs);
 };
 $('fire').onpointerup = $('fire').onpointercancel = $('fire').onlostpointercapture = stopFire;
 $('rel').onpointerdown = () => { ensureAudio(); reload(); };
+
+window.addEventListener('keydown', e => {
+  if (mode !== 'match' && mode !== 'practice') return;
+  const tag = (e.target && e.target.tagName) || '';
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  const k = e.key.toLowerCase();
+  if (k === '1') { ensureAudio(); switchWeapon('akm'); }
+  else if (k === '2') { ensureAudio(); switchWeapon('sniper'); }
+  else if (k === 'q') { ensureAudio(); switchWeapon(); }
+  else if (k === 'e' || k === 'f') { ensureAudio(); toggleScope(); }
+  else if (k === 'r') { ensureAudio(); reload(); }
+  else if (e.code === 'Space' && !e.repeat) {
+    e.preventDefault();
+    ensureAudio();
+    fire();
+  }
+});
+
+window.addEventListener('contextmenu', e => {
+  if ((mode === 'match' || mode === 'practice') && activeWeapon === 'sniper') {
+    e.preventDefault();
+    ensureAudio();
+    toggleScope();
+  }
+});
 </script>
 </body>
 </html>
