@@ -461,6 +461,7 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
   <button id="nvBtn">NV Off</button>
   <button id="zoomBtn">1.0x Zoom</button>
   <button id="geoBtn" class="active">3D Geo ON</button>
+  <button id="bloomBtn" class="active">Bloom ON</button>
   <button id="orientBtn">Auto View</button>
 </div>
 
@@ -802,8 +803,8 @@ let shotFeedback = '', shotFeedbackAt = 0;
 let held = null, timers = [], scanTimer = null, scanCountdown = 0, capturing = false;
 let audio = null, audioBus = null, shotNoiseBuf = null, clipCurve = null;
 
-// Tactical night / range / orientation / procedural 3D controls
-let torchOn = false, nvOn = false, zoomLevel = 1, hwZoom = false, hwTorch = false, geoOn = true;
+// Tactical night / range / orientation / procedural 3D / bloom controls
+let torchOn = false, nvOn = false, zoomLevel = 1, hwZoom = false, hwTorch = false, geoOn = true, bloomOn = true;
 let orientPref = 'auto'; // 'auto' | 'portrait' | 'landscape'
 const ZOOM_STEPS = [1, 1.5, 2];
 
@@ -1026,7 +1027,7 @@ function updateTacUI() {
     scb.textContent = scoped ? 'Scope ON' : 'Scope Off';
     scb.classList.toggle('active', scoped);
   }
-  const tb = $('torchBtn'), nb = $('nvBtn'), zb = $('zoomBtn'), gb = $('geoBtn'), sb = $('scanLight');
+  const tb = $('torchBtn'), nb = $('nvBtn'), zb = $('zoomBtn'), gb = $('geoBtn'), bb = $('bloomBtn'), sb = $('scanLight');
   if (tb) {
     tb.textContent = torchOn ? (hwTorch ? 'Torch ON' : 'Fill ON') : 'Light Off';
     tb.classList.toggle('active', torchOn);
@@ -1046,6 +1047,10 @@ function updateTacUI() {
   if (gb) {
     gb.textContent = geoOn ? '3D Geo ON' : '3D Geo Off';
     gb.classList.toggle('active', geoOn);
+  }
+  if (bb) {
+    bb.textContent = bloomOn ? 'Bloom ON' : 'Bloom Off';
+    bb.classList.toggle('active', bloomOn);
   }
   cam.classList.toggle('nv', nvOn);
   $('screenFlash').classList.toggle('hide', !(torchOn && !hwTorch && (mode === 'scan' || mode === 'match' || mode === 'practice')));
@@ -1849,7 +1854,8 @@ async function detectLoop() {
             ? `${enriched.length} target${enriched.length === 1 ? '' : 's'}`
             : `best ${Math.round(bestMatchSeen * 100)}% / thr ${Math.round(CONFIG.minMatchScore * 100)}%`;
           const instPart = geoOn ? ` • ${getActiveInstanceCount()} inst` : '';
-          tEl.textContent = `${detFps.toFixed(0)} FPS • ${detMs.toFixed(0)}ms • ${scorePart}${instPart}`;
+          const fxPart = bloomOn ? ' • PBR+BLM' : ' • PBR';
+          tEl.textContent = `${detFps.toFixed(0)} FPS • ${detMs.toFixed(0)}ms • ${scorePart}${instPart}${fxPart}`;
         }
       }
 
@@ -2199,51 +2205,271 @@ function drawWireMesh3D(geo, cx, cy, scale, rx, ry, rz, strokeCol, lineW = 1.2, 
   g.stroke();
 }
 
-// Procedural offscreen surface patterns (steel grain, carbon weave, walnut wood)
-const GEO_PAT = { steel: null, carbon: null, walnut: null };
-(function initProceduralPatterns() {
-  try {
-    const makePat = (drawFn) => {
+// Procedural PBR Material Baker (tileable Albedo + Roughness + Height->Normal + Cook-Torrance GGX BRDF)
+const GEO_PAT = { steel: null, carbon: null, walnut: null, brass: null };
+const PBR_SIZE = 64;
+const PBR_LIB = {};
+
+(function initPbrMaterials() {
+  const S = PBR_SIZE;
+  const MASK = S - 1;
+  const hash2 = (x, y, seed) => {
+    let h = Math.imul((x & MASK) + seed * 37, 374761393) + Math.imul((y & MASK) + seed * 17, 668265263);
+    h = Math.imul(h ^ (h >>> 13), 1274126177);
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+  };
+  const vnoise = (x, y, freq, seed) => {
+    const px = x * freq, py = y * freq;
+    const ix = Math.floor(px), iy = Math.floor(py);
+    const fx = px - ix, fy = py - iy;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy);
+    const a = hash2(ix, iy, seed), b = hash2(ix + 1, iy, seed);
+    const c = hash2(ix, iy + 1, seed), d = hash2(ix + 1, iy + 1, seed);
+    return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
+  };
+
+  function bakeMaterial(name, cfg) {
+    const height = new Float32Array(S * S);
+    const rough = new Float32Array(S * S);
+    const albR = new Float32Array(S * S);
+    const albG = new Float32Array(S * S);
+    const albB = new Float32Array(S * S);
+    const normal = new Float32Array(S * S * 3);
+
+    // 1. Generate tileable height, roughness, and albedo channels
+    for (let y = 0; y < S; y++) {
+      for (let x = 0; x < S; x++) {
+        const idx = y * S + x;
+        const m = cfg.sample(x, y, S, vnoise, hash2);
+        height[idx] = m.h;
+        rough[idx] = clamp(m.r, 0.08, 0.96);
+        albR[idx] = m.rgb[0];
+        albG[idx] = m.rgb[1];
+        albB[idx] = m.rgb[2];
+      }
+    }
+
+    // 2. Bake tangent-space normal map from finite height differences
+    const nStr = cfg.normalStrength || 2.4;
+    for (let y = 0; y < S; y++) {
+      const ym = (y - 1) & MASK, yp = (y + 1) & MASK;
+      for (let x = 0; x < S; x++) {
+        const xm = (x - 1) & MASK, xp = (x + 1) & MASK;
+        const dx = (height[y * S + xp] - height[y * S + xm]) * nStr;
+        const dy = (height[yp * S + x] - height[ym * S + x]) * nStr;
+        let nx = -dx, ny = -dy, nz = 1.0;
+        const inv = 1 / Math.hypot(nx, ny, nz);
+        const ni = (y * S + x) * 3;
+        normal[ni] = nx * inv;
+        normal[ni + 1] = ny * inv;
+        normal[ni + 2] = nz * inv;
+      }
+    }
+
+    // 3. Evaluate Cook-Torrance GGX microfacet BRDF into baked offscreen tile
+    const out = { albedo: [albR, albG, albB], rough, normal, height, canvas: null, pattern: null, meta: { metallic: cfg.metallic, size: S } };
+    try {
       const c = document.createElement('canvas');
-      c.width = 32; c.height = 32;
+      c.width = S; c.height = S;
       const ctx = c.getContext('2d');
-      if (!ctx || !g.createPattern) return null;
-      drawFn(ctx);
-      return g.createPattern(c, 'repeat');
-    };
-    const rnd = mulberry32(1337);
-    GEO_PAT.steel = makePat(ctx => {
-      ctx.fillStyle = '#24262e';
-      ctx.fillRect(0, 0, 32, 32);
-      for (let y = 0; y < 32; y += 2) {
-        ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,255,255,.045)' : 'rgba(0,0,0,.14)';
-        ctx.fillRect(0, y, 32, 1);
-      }
-    });
-    GEO_PAT.carbon = makePat(ctx => {
-      ctx.fillStyle = '#14151b';
-      ctx.fillRect(0, 0, 32, 32);
-      for (let y = 0; y < 32; y += 8) {
-        for (let x = 0; x < 32; x += 8) {
-          ctx.fillStyle = ((x + y) & 8) ? 'rgba(255,255,255,.055)' : 'rgba(0,0,0,.22)';
-          ctx.fillRect(x, y, 6, 4);
+      if (ctx && ctx.createImageData) {
+        const img = ctx.createImageData(S, S);
+        const d = img.data;
+        // Key light (upper-left hero) + subtle rim light
+        const lx = -0.48, ly = -0.56, lz = 0.68;
+        const lLen = Math.hypot(lx, ly, lz);
+        const Lx = lx / lLen, Ly = ly / lLen, Lz = lz / lLen;
+        const Vx = 0, Vy = 0, Vz = 1;
+        const Hx0 = Lx + Vx, Hy0 = Ly + Vy, Hz0 = Lz + Vz;
+        const hLen = Math.hypot(Hx0, Hy0, Hz0);
+        const Hx = Hx0 / hLen, Hy = Hy0 / hLen, Hz = Hz0 / hLen;
+
+        for (let i = 0; i < S * S; i++) {
+          const ni = i * 3;
+          const Nx = normal[ni], Ny = normal[ni + 1], Nz = normal[ni + 2];
+          const NdotL = Math.max(0.0, Nx * Lx + Ny * Ly + Nz * Lz);
+          const NdotV = Math.max(0.001, Nz);
+          const NdotH = Math.max(0.0, Nx * Hx + Ny * Hy + Nz * Hz);
+          const VdotH = Math.max(0.0, Vx * Hx + Vy * Hy + Vz * Hz);
+
+          const r = rough[i];
+          const a = r * r;
+          const a2 = a * a;
+          const denom = NdotH * NdotH * (a2 - 1) + 1;
+          const D = a2 / (Math.PI * denom * denom + 1e-6);
+          const k = ((r + 1) * (r + 1)) / 8;
+          const G = (NdotL / (NdotL * (1 - k) + k + 1e-5)) * (NdotV / (NdotV * (1 - k) + k + 1e-5));
+          const specGeo = (D * G) / (4 * NdotV * NdotL + 0.001);
+
+          const met = cfg.metallic;
+          const f0r = 0.04 * (1 - met) + albR[i] * met;
+          const f0g = 0.04 * (1 - met) + albG[i] * met;
+          const f0b = 0.04 * (1 - met) + albB[i] * met;
+          const fres = Math.pow(1 - VdotH, 5);
+          const Fr = f0r + (1 - f0r) * fres;
+          const Fg = f0g + (1 - f0g) * fres;
+          const Fb = f0b + (1 - f0b) * fres;
+
+          const ao = 0.62 + 0.38 * height[i];
+          const amb = 0.34 * ao;
+          const litR = albR[i] * (amb + (1 - Fr) * (1 - met) * NdotL * 1.15) + specGeo * Fr * NdotL * 0.92;
+          const litG = albG[i] * (amb + (1 - Fg) * (1 - met) * NdotL * 1.15) + specGeo * Fg * NdotL * 0.92;
+          const litB = albB[i] * (amb + (1 - Fb) * (1 - met) * NdotL * 1.15) + specGeo * Fb * NdotL * 0.92;
+
+          // Subtle filmic shoulder tonemap
+          const p = i * 4;
+          d[p]     = clamp(Math.round((litR / (litR + 0.58)) * 1.48 * 255), 0, 255);
+          d[p + 1] = clamp(Math.round((litG / (litG + 0.58)) * 1.48 * 255), 0, 255);
+          d[p + 2] = clamp(Math.round((litB / (litB + 0.58)) * 1.48 * 255), 0, 255);
+          d[p + 3] = 255;
         }
+        ctx.putImageData(img, 0, 0);
       }
-    });
-    GEO_PAT.walnut = makePat(ctx => {
-      ctx.fillStyle = '#4e2b19';
-      ctx.fillRect(0, 0, 32, 32);
-      ctx.strokeStyle = 'rgba(20,8,4,.36)';
-      ctx.lineWidth = 1.5;
-      for (let x = 2; x < 32; x += 5) {
-        ctx.beginPath();
-        ctx.moveTo(x, 0);
-        ctx.quadraticCurveTo(x + (rnd() - 0.5) * 4, 16, x, 32);
-        ctx.stroke();
-      }
-    });
-  } catch {}
+      out.canvas = c;
+      if (g && g.createPattern) out.pattern = g.createPattern(c, 'repeat');
+    } catch {}
+    PBR_LIB[name] = out;
+    GEO_PAT[name] = out.pattern;
+  }
+
+  // Brushed Gunmetal Steel (AKM receiver / Sniper fluted barrel)
+  bakeMaterial('steel', {
+    metallic: 0.90, normalStrength: 2.2,
+    sample: (x, y, s, vn, h2) => {
+      const brush = h2(Math.floor(x / 6), y, 1) * 0.5 + vn(x, y * 1.5, 0.25, 2) * 0.5;
+      const scratch = h2((x + y) & 63, (x - y * 2) & 63, 9) > 0.985 ? 0.28 : 0;
+      const h = clamp(0.45 + brush * 0.35 - scratch, 0, 1);
+      const tone = 0.24 + brush * 0.14 + scratch * 0.22;
+      return { h, r: 0.24 + (1 - brush) * 0.18 + scratch * 0.3, rgb: [tone * 0.96, tone * 0.98, tone * 1.06] };
+    }
+  });
+
+  // 2x2 Twill Carbon Fiber (Sniper chassis / suppressor / mag body)
+  bakeMaterial('carbon', {
+    metallic: 0.24, normalStrength: 3.1,
+    sample: (x, y, s, vn) => {
+      const cell = (((x >> 2) + (y >> 2)) & 1);
+      const tx = (x & 3) / 4, ty = (y & 3) / 4;
+      const strand = cell ? Math.sin(tx * Math.PI) : Math.sin(ty * Math.PI);
+      const weave = 0.25 + strand * 0.65;
+      const micro = vn(x, y, 0.5, 5) * 0.1;
+      const sheen = cell ? 0.18 : 0.08;
+      return { h: clamp(weave + micro, 0, 1), r: cell ? 0.20 : 0.44, rgb: [sheen + strand * 0.06, sheen + strand * 0.06, sheen + strand * 0.08] };
+    }
+  });
+
+  // Oiled Walnut Wood Grain (AKM stock & lower handguard)
+  bakeMaterial('walnut', {
+    metallic: 0.0, normalStrength: 2.5,
+    sample: (x, y, s, vn) => {
+      const warp = vn(x, y, 0.08, 7) * 5.0 + vn(x, y, 0.22, 11) * 1.6;
+      const ring = 0.5 + 0.5 * Math.sin((x * 0.55 + warp) * 1.25);
+      const pore = vn(x, y * 2, 0.45, 13);
+      const h = clamp(0.32 + ring * 0.45 + pore * 0.23, 0, 1);
+      return { h, r: 0.36 + (1 - ring) * 0.32, rgb: [0.34 + ring * 0.24, 0.16 + ring * 0.12, 0.08 + ring * 0.06] };
+    }
+  });
+
+  // Turned Cartridge Brass (Shells & subtle accent pins)
+  bakeMaterial('brass', {
+    metallic: 0.96, normalStrength: 1.8,
+    sample: (x, y, s, vn, h2) => {
+      const lathe = 0.5 + 0.5 * Math.sin(y * 1.4);
+      const n = h2(x, y, 21) * 0.15 + vn(x, y, 0.25, 22) * 0.2;
+      return { h: clamp(0.5 + lathe * 0.3 + n, 0, 1), r: 0.18 + n * 0.25, rgb: [0.92, 0.72, 0.34] };
+    }
+  });
 })();
+
+/* =========================
+   MULTI-PASS OFFSCREEN EMISSIVE BLOOM PYRAMID
+   Zero shadowBlur • 2-mip bilinear downsample/upsample additive glow
+========================= */
+const bloomCv = document.createElement('canvas');
+const bCtx = bloomCv.getContext('2d');
+const bloomHalfCv = document.createElement('canvas');
+const bhCtx = bloomHalfCv.getContext('2d');
+const bloomQtrCv = document.createElement('canvas');
+const bqCtx = bloomQtrCv.getContext('2d');
+let bloomScale = 0.32, bloomDirty = false, bloomReady = Boolean(bCtx && bhCtx && bqCtx);
+
+function beginBloomFrame(w, h) {
+  bloomDirty = false;
+  if (!bloomOn || !bloomReady || scoped && Date.now() < scopeBlink) return;
+  const maxDim = 256;
+  const nextScale = Math.min(0.36, maxDim / Math.max(w, h, 1));
+  const bw = Math.max(48, Math.round(w * nextScale));
+  const bh = Math.max(48, Math.round(h * nextScale));
+  if (bloomCv.width !== bw || bloomCv.height !== bh) {
+    bloomCv.width = bw; bloomCv.height = bh;
+    bloomHalfCv.width = Math.max(24, bw >> 1); bloomHalfCv.height = Math.max(24, bh >> 1);
+    bloomQtrCv.width = Math.max(12, bw >> 2); bloomQtrCv.height = Math.max(12, bh >> 2);
+  }
+  bloomScale = bw / Math.max(1, w);
+  bCtx.setTransform(1, 0, 0, 1, 0, 0);
+  bCtx.clearRect(0, 0, bw, bh);
+  bCtx.setTransform(bloomScale, 0, 0, bloomScale, 0, 0);
+  bCtx.globalCompositeOperation = 'lighter';
+}
+
+function bloomCircle(x, y, r, col, alpha = 0.85) {
+  if (!bloomOn || !bloomReady) return;
+  bloomDirty = true;
+  bCtx.globalAlpha = alpha;
+  bCtx.fillStyle = col;
+  bCtx.beginPath();
+  bCtx.arc(x, y, r, 0, Math.PI * 2);
+  bCtx.fill();
+}
+
+function bloomLine(x0, y0, x1, y1, lw, col, alpha = 0.85) {
+  if (!bloomOn || !bloomReady) return;
+  bloomDirty = true;
+  bCtx.globalAlpha = alpha;
+  bCtx.strokeStyle = col;
+  bCtx.lineWidth = lw;
+  bCtx.lineCap = 'round';
+  bCtx.beginPath();
+  bCtx.moveTo(x0, y0);
+  bCtx.lineTo(x1, y1);
+  bCtx.stroke();
+}
+
+function bloomRing(x, y, r, lw, col, alpha = 0.72) {
+  if (!bloomOn || !bloomReady) return;
+  bloomDirty = true;
+  bCtx.globalAlpha = alpha;
+  bCtx.strokeStyle = col;
+  bCtx.lineWidth = lw;
+  bCtx.beginPath();
+  bCtx.arc(x, y, r, 0, Math.PI * 2);
+  bCtx.stroke();
+}
+
+function compositeBloom(w, h) {
+  if (!bloomOn || !bloomReady || !bloomDirty) return;
+  const hw = bloomHalfCv.width, hh = bloomHalfCv.height;
+  const qw = bloomQtrCv.width, qh = bloomQtrCv.height;
+  // Pass 1: downsample emissive -> half mip
+  bhCtx.setTransform(1, 0, 0, 1, 0, 0);
+  bhCtx.clearRect(0, 0, hw, hh);
+  bhCtx.imageSmoothingEnabled = true;
+  bhCtx.drawImage(bloomCv, 0, 0, hw, hh);
+  // Pass 2: downsample half -> quarter mip (wide halo)
+  bqCtx.setTransform(1, 0, 0, 1, 0, 0);
+  bqCtx.clearRect(0, 0, qw, qh);
+  bqCtx.imageSmoothingEnabled = true;
+  bqCtx.drawImage(bloomHalfCv, 0, 0, qw, qh);
+  // Composite inner + outer additive bloom halos back onto main canvas
+  g.save();
+  g.globalCompositeOperation = 'lighter';
+  g.imageSmoothingEnabled = true;
+  g.globalAlpha = 0.62;
+  g.drawImage(bloomHalfCv, 0, 0, w, h);
+  g.globalAlpha = 0.48;
+  g.drawImage(bloomQtrCv, 0, 0, w, h);
+  g.restore();
+}
 
 // Color palette lookup for SoA instancing pools
 const GEO_COLS = ['#ffffff', '#ff173a', '#d4d4d8', '#ff8fa3'];
@@ -2376,6 +2602,9 @@ function updateAndDrawShardPool() {
       shardPool.rx[i], shardPool.ry[i], shardPool.rz[i],
       col, 1.35, shardPool.life[i]
     );
+    if (shardPool.col[i] <= 1 && shardPool.life[i] > 0.2) {
+      bloomCircle(shardPool.x[i], shardPool.y[i], 6 + shardPool.scale[i] * 0.9, col, shardPool.life[i] * 0.72);
+    }
   }
   shardPool.count = alive;
   g.globalAlpha = 1;
@@ -2391,14 +2620,16 @@ function updateAndDrawRingPool() {
     alive++;
     const p = 1 - ringPool.life[i];
     const rad = 6 + (ringPool.maxR[i] - 6) * (1 - (1 - p) * (1 - p));
+    const col = GEO_COLS[ringPool.col[i]] || '#ff173a';
     drawWireMesh3D(
       GEO_LIB.ring,
       ringPool.x[i], ringPool.y[i], rad,
       ringPool.tilt[i], p * 0.35, p * 0.55,
-      GEO_COLS[ringPool.col[i]] || '#ff173a',
+      col,
       1.6 * ringPool.life[i] + 0.6,
       ringPool.life[i] * 0.82
     );
+    bloomRing(ringPool.x[i], ringPool.y[i], rad * 0.92, 4.2, col, ringPool.life[i] * 0.65);
   }
   ringPool.count = alive;
   g.globalAlpha = 1;
@@ -2489,6 +2720,10 @@ function drawTargetBeacon3D(X, Y, W, col, locked, now) {
   drawWireMesh3D(GEO_LIB.hexPrism, cx, by, r, 1.18, now * 0.0022, 0, col, locked ? 1.5 : 1.0, locked ? 0.86 : 0.48);
   // Inner counter-rotating lock-on octahedron diamond
   drawWireMesh3D(GEO_LIB.octa, cx, by - 4, r * 0.48, now * 0.0028, -now * 0.0034, 0, '#ffffff', 1.2, locked ? 0.92 : 0.55);
+  if (locked) {
+    bloomRing(cx, by, r * 0.92, 4.5, col, 0.52);
+    bloomCircle(cx, by - 4, r * 0.38, '#ffffff', 0.55);
+  }
   g.globalAlpha = 1;
   g.restore();
 }
@@ -2688,6 +2923,15 @@ function updateAndDrawBullets(now) {
     g.fillStyle = '#ffffff';
     g.fillRect(head.x - 1.5, head.y - 1.5, 3, 3);
 
+    // Emissive bloom pass for super-hot tracer wake & tip
+    bloomLine(
+      tail.x, tail.y, head.x, head.y,
+      b.wepId === 'sniper' ? 9 : 7,
+      b.wepId === 'sniper' ? '#ff173a' : '#ff6a3d',
+      0.78
+    );
+    bloomCircle(head.x, head.y, b.wepId === 'sniper' ? 11 : 8, '#ffffff', 0.9);
+
     if (p >= 1) {
       if (!b.resolved) resolveBulletImpact(b);
       bullets.splice(i, 1);
@@ -2780,6 +3024,8 @@ function drawSniperScope(w, h, target, now) {
   g.beginPath(); g.arc(sx, sy, target ? 3.5 : 2.6, 0, Math.PI * 2); g.fill();
   g.fillStyle = '#ffffff';
   g.beginPath(); g.arc(sx, sy, 1.2, 0, Math.PI * 2); g.fill();
+  bloomCircle(sx, sy, target ? 13 : 9, '#ff173a', target ? 0.92 : 0.65);
+  bloomCircle(sx, sy, 4.5, '#ffffff', 0.85);
 
   // Rangefinder & chamber status readout inside scope
   g.font = 'bold 11px "Chakra Petch", sans-serif';
@@ -2898,6 +3144,18 @@ function drawGun(w, h) {
     box(-96, -260, 56, 350, '#111115', 22);
   }
 
+  // Dynamic PBR anisotropic rim highlight sweep (reacts to recoil tilt & torch light)
+  const rimAlpha = (torchOn ? 0.24 : 0.12) + Math.min(0.18, Math.abs(recoil.rot) * 0.9);
+  const rimShift = recoil.y * 0.9;
+  g.save();
+  g.fillStyle = `rgba(255,255,255,${rimAlpha.toFixed(3)})`;
+  g.fillRect(-30, (isSniper ? -194 : -190) + rimShift * 0.35, 3, isSniper ? 142 : 140);
+  g.fillStyle = GEO_PAT.brass || '#e5b869';
+  g.globalAlpha = 0.65;
+  g.fillRect(-20, isSniper ? -188 : -178, 5, 5); // metallic pivot pin
+  g.fillRect(-20, isSniper ? -112 : -110, 5, 5);
+  g.restore();
+
   // Muzzle flash (white-hot core + spiked crimson outer flare)
   if (now < flash) {
     g.save();
@@ -2923,6 +3181,10 @@ function drawGun(w, h) {
     g.arc(0, 0, 15, 0, Math.PI * 2);
     g.fill();
     g.restore();
+    // Push massive soft emissive flare into offscreen bloom pyramid
+    const mz = getMuzzleScreenPos(w, h);
+    bloomCircle(mz.x, mz.y, isSniper ? 96 : 68, '#ff173a', 0.92);
+    bloomCircle(mz.x, mz.y, isSniper ? 48 : 34, '#ffffff', 0.95);
   }
   g.restore();
 }
@@ -3088,6 +3350,7 @@ function drawLoop() {
     }
 
     if ((mode === 'match' || mode === 'practice') && live) {
+      beginBloomFrame(w, h);
       drawProceduralRangeGrid(w, h, now);
       drawAmbientMotes3D(w, h, now);
       for (const p of seen) {
@@ -3151,6 +3414,9 @@ function drawLoop() {
           g.strokeStyle = 'rgba(255,23,58,.36)';
           g.lineWidth = 6.5;
           g.stroke();
+          for (const [a, b] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+            bloomLine(cx + a * gap, cy + b * gap, cx + a * (gap + 13), cy + b * (gap + 13), 5.5, '#ff173a', 0.65);
+          }
         }
         g.strokeStyle = target ? '#ff173a' : '#ffffff';
         g.lineWidth = target ? 2.6 : 2;
@@ -3171,6 +3437,7 @@ function drawLoop() {
         for (const a of [-1, 1]) for (const b of [-1, 1]) {
           g.moveTo(cx + a * 8, cy + b * 8);
           g.lineTo(cx + a * 21, cy + b * 21);
+          bloomLine(cx + a * 8, cy + b * 8, cx + a * 21, cy + b * 21, 7, zoneText === 'HEADSHOT' ? '#ffffff' : '#ff173a', 0.85);
         }
         g.strokeStyle = 'rgba(255,255,255,.45)';
         g.lineWidth = 7;
@@ -3202,6 +3469,9 @@ function drawLoop() {
         drawGun(w, h);
         drawShells();
       }
+
+      // Composite 2-mip additive emissive bloom halos (zero shadowBlur!)
+      compositeBloom(w, h);
 
       // Subtle firing shock edge flash
       if (shotPulse > 0.05) {
@@ -4014,6 +4284,10 @@ $('geoBtn').onclick = () => {
   geoOn = !geoOn;
   updateTacUI();
 };
+$('bloomBtn').onclick = () => {
+  bloomOn = !bloomOn;
+  updateTacUI();
+};
 $('orientBtn').onclick = cycleOrientation;
 
 const toggleTune = () => $('tunePanel').classList.toggle('hide');
@@ -4046,6 +4320,7 @@ window.addEventListener('keydown', e => {
   else if (k === 'q') { ensureAudio(); switchWeapon(); }
   else if (k === 'e' || k === 'f') { ensureAudio(); toggleScope(); }
   else if (k === 'g') { geoOn = !geoOn; updateTacUI(); }
+  else if (k === 'b') { bloomOn = !bloomOn; updateTacUI(); }
   else if (k === 'r') { ensureAudio(); reload(); }
   else if (e.code === 'Space' && !e.repeat) {
     e.preventDefault();
