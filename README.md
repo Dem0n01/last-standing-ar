@@ -1,0 +1,28 @@
+# Last Standing AR
+
+A single-file multiplayer AR shooter featuring **full-body pose detection**, **hybrid MobileNetV2 visual Re-ID**, **exact skeleton hit-zones**, **Solo Practice mode**, **live lighting threshold tuning**, and a **black, glowing white, and red** UI with a local login gate.
+
+## Live Demo (HTTPS)
+
+**[https://dem0n01.github.io/last-standing-ar/](https://dem0n01.github.io/last-standing-ar/)**
+
+> Camera access requires HTTPS and explicit browser permission. Play in a clear open space only with people who agree to be filmed.
+
+## Features
+
+- **Full-Body Detection & Exact Hit-Zones** — Powered by TensorFlow.js **MoveNet MultiPose Lightning** (with tracking & smoothing, plus **COCO-SSD** fallback). Shots test exact **head circle**, **torso quad**, and **arm/leg bone capsules** (`HEADSHOT: 32`, `BODY: 14`, `LIMB: 7`).
+- **Hybrid Full-Body Recognition (Re-ID)** — Fuses 3-frame enrollment scans into a 3-zone color/saturation/luminance descriptor (`head`, `upper`, `lower`), body ratios, and a quantized **MobileNetV2 (`alpha: 0.50`)** embedding (~1.7 KB). Includes EMA smoothing, hysteresis locking, and one-to-one player assignment.
+- **No Shirt-Color Picker** — Flip between front and rear cameras to scan your full body before creating or joining a room.
+- **PeerJS Multiplayer (2–4 Players)** — Room-code WebRTC matchmaking with host-authoritative HP, live opponent PiP video feeds, full `roster` sync on join/leave/start, and lightweight HP-only `state` updates on hits.
+- **Solo Practice & Lighting Threshold Tuning** — Test **`Any Person`** or **`My Profile`** lock-on without a second phone, adjust the **Re-ID Match Threshold** (`32%–78%`) live with presets (`Dim`, `Balanced`, `Bright`, `Strict`), and monitor real-time FPS, latency, and best match %.
+- **Login / Create Account / Guest Gate** — Salted SHA-256 local authentication (via Web Crypto), password show/hide toggle, Remember Session, Log Out, and per-account persistence of your callsign, saved full-body scan, and Re-ID threshold. *(Accounts are stored locally in your browser; no passwords leave the device.)*
+
+## Local Run
+
+Because browsers restrict camera access (`getUserMedia`) to HTTPS or `localhost`, serve locally with:
+
+```bash
+python3 -m http.server 8080
+```
+
+Then open `http://localhost:8080` (or deploy over HTTPS with GitHub Pages).

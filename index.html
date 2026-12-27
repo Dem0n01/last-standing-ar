@@ -1,0 +1,2468 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>Last Standing AR — Full-Body Tactical Arena</title>
+<meta name="description" content="Multiplayer AR full-body shooter powered by MoveNet pose detection, MobileNetV2 visual Re-ID, and WebRTC rooms.">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23050507'/%3E%3Ccircle cx='16' cy='16' r='9' fill='none' stroke='%23ff173a' stroke-width='2.5'/%3E%3Cpath d='M16 3v5M16 24v5M3 16h5M24 16h5' stroke='%23fff' stroke-width='2.2' stroke-linecap='round'/%3E%3Ccircle cx='16' cy='16' r='2.5' fill='%23fff'/%3E%3C/svg%3E">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{
+  --bg:#040406;
+  --bg2:#0b0b0f;
+  --surface:rgba(12,12,16,.88);
+  --surface2:rgba(20,20,26,.92);
+  --white:#f8fafc;
+  --muted:#b8b8c2;
+  --red:#ff173a;
+  --red-hi:#ff3b5c;
+  --red-dim:rgba(255,23,58,.16);
+  --line:rgba(255,255,255,.16);
+  --line-red:rgba(255,23,58,.52);
+  --glow-w:0 0 12px rgba(255,255,255,.34),0 0 28px rgba(255,255,255,.14);
+  --glow-r:0 0 14px rgba(255,23,58,.58),0 0 34px rgba(255,23,58,.28);
+  --glow-panel:0 0 0 1px rgba(255,255,255,.14),0 0 36px rgba(255,23,58,.16),0 22px 54px rgba(0,0,0,.85);
+}
+*{box-sizing:border-box;margin:0;padding:0;font-family:"Inter",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}
+h1,h2,h3,.disp,#roomCodeText,#scanCount,#msg,#fire,#rel,.pill{font-family:"Chakra Petch","Inter",sans-serif}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--white);touch-action:none;user-select:none}
+video,canvas{position:fixed;inset:0;width:100%;height:100%;object-fit:cover}
+video.mirror{transform:scaleX(-1)}
+#cv{z-index:1;pointer-events:none}
+
+/* Ambient obsidian + crimson background shared by auth and lobby */
+.screen{
+  position:fixed;inset:0;overflow:auto;
+  display:flex;flex-direction:column;align-items:center;
+  padding:calc(env(safe-area-inset-top) + 20px) 18px calc(env(safe-area-inset-bottom) + 28px);
+  background:
+    radial-gradient(circle at 50% 8%,rgba(255,23,58,.24) 0%,rgba(255,23,58,.06) 28%,transparent 58%),
+    radial-gradient(circle at 50% 92%,rgba(255,255,255,.08) 0%,transparent 48%),
+    linear-gradient(180deg,#08080c 0%,#030304 52%,#07070a 100%);
+}
+.screen::before{
+  content:"";position:fixed;inset:0;pointer-events:none;z-index:0;
+  background:repeating-linear-gradient(0deg,rgba(255,255,255,.018) 0 1px,transparent 1px 4px);
+}
+.screen > *{position:relative;z-index:1}
+
+/* Opponent PiP feeds */
+#foes{position:fixed;z-index:2;right:8px;top:calc(env(safe-area-inset-top) + 64px);width:26%;max-width:128px;display:flex;flex-direction:column;gap:6px;pointer-events:none}
+#foes div{border:1.5px solid var(--red);border-radius:10px;overflow:hidden;background:#050507d8;font-size:11px;font-weight:700;text-align:center;box-shadow:0 0 14px rgba(255,23,58,.32)}
+#foes video{position:static;display:block;width:100%;height:11vh;max-height:92px;object-fit:cover}
+#foes span{display:block;padding:2px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--white);text-shadow:0 0 6px rgba(255,255,255,.35)}
+
+/* In-match HUD */
+#hud{position:fixed;z-index:3;inset:0;pointer-events:none;padding:env(safe-area-inset-top) 12px env(safe-area-inset-bottom)}
+#top{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;padding-top:10px}
+#me{font-size:15px;font-weight:700;color:var(--white);text-shadow:0 0 10px rgba(255,255,255,.45),0 2px 6px #000}
+.bar{width:42vw;max-width:200px;height:10px;background:#000c;border:1px solid rgba(255,255,255,.65);border-radius:99px;margin-top:5px;overflow:hidden;box-shadow:0 0 10px rgba(255,255,255,.2)}
+.bar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,var(--red),#fff);transition:width .15s ease;box-shadow:0 0 12px rgba(255,23,58,.7)}
+#topRight{text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:4px}
+#left{font-size:15px;font-weight:700;color:var(--white);text-shadow:0 0 10px rgba(255,255,255,.45),0 2px 6px #000}
+#reidBadge{font-size:10px;letter-spacing:.6px;text-transform:uppercase;background:#050507c8;border:1px solid var(--line-red);padding:2px 8px;border-radius:99px;color:#ffd6dc;box-shadow:0 0 10px rgba(255,23,58,.24)}
+
+/* Buttons */
+button{
+  pointer-events:auto;font-size:14px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;
+  border:1px solid rgba(255,255,255,.32);border-radius:11px;padding:13px 16px;
+  background:linear-gradient(180deg,var(--red-hi) 0%,var(--red) 100%);color:#fff;
+  cursor:pointer;transition:transform .1s ease,box-shadow .18s ease,border-color .18s ease,background .18s ease;
+  box-shadow:0 0 18px rgba(255,23,58,.42),inset 0 1px 0 rgba(255,255,255,.38);
+}
+button:hover{border-color:#fff;box-shadow:0 0 24px rgba(255,23,58,.68),0 0 12px rgba(255,255,255,.28)}
+button:active{transform:scale(.97)}
+button:disabled{opacity:.38;cursor:not-allowed;transform:none;box-shadow:none}
+button.alt{
+  background:rgba(255,255,255,.06);color:var(--white);
+  border:1px solid rgba(255,255,255,.26);
+  box-shadow:0 0 12px rgba(255,255,255,.08),inset 0 1px 0 rgba(255,255,255,.12);
+}
+button.alt:hover{border-color:#fff;background:rgba(255,255,255,.12);box-shadow:0 0 16px rgba(255,255,255,.28)}
+button.white{
+  background:linear-gradient(180deg,#ffffff 0%,#e5e7eb 100%);color:#050507;
+  border:1px solid #fff;
+  box-shadow:0 0 20px rgba(255,255,255,.42);
+}
+button.white:hover{box-shadow:0 0 28px rgba(255,255,255,.68),0 0 14px rgba(255,23,58,.3)}
+button.good{
+  background:linear-gradient(180deg,#ffffff 0%,#f4f4f5 100%);color:#050507;
+  border:1px solid #fff;
+  box-shadow:0 0 18px rgba(255,255,255,.38),0 0 24px rgba(255,23,58,.22);
+}
+button.danger{
+  background:linear-gradient(180deg,var(--red-hi) 0%,var(--red) 100%);color:#fff;
+  border:1px solid rgba(255,255,255,.38);box-shadow:var(--glow-r);
+}
+
+/* Combat trigger buttons */
+#btns{position:fixed;z-index:4;inset:auto 0 0 0;pointer-events:none;height:140px}
+#fire,#rel{position:fixed;bottom:calc(env(safe-area-inset-bottom) + 20px);width:94px;height:94px;border-radius:50%;font-size:15px;letter-spacing:1.2px;z-index:4}
+#fire{
+  right:20px;background:radial-gradient(circle at 35% 30%,#ff4d6a,var(--red) 70%,#9e001b);
+  color:#fff;border:2px solid #fff;
+  box-shadow:0 0 26px rgba(255,23,58,.72),0 0 12px rgba(255,255,255,.35),inset 0 0 18px rgba(255,255,255,.22);
+}
+#rel{
+  left:20px;background:radial-gradient(circle at 35% 30%,#1f1f26,#070709 75%);
+  color:#fff;border:2px solid rgba(255,255,255,.85);
+  box-shadow:0 0 18px rgba(255,255,255,.35),inset 0 0 14px rgba(255,23,58,.22);
+}
+
+#msg{position:fixed;z-index:5;top:36%;left:0;width:100%;text-align:center;font-size:34px;font-weight:700;letter-spacing:1.6px;text-transform:uppercase;color:#fff;text-shadow:0 0 16px rgba(255,255,255,.7),0 0 34px rgba(255,23,58,.85),0 4px 12px #000;pointer-events:none;padding:0 16px}
+#againOverlay{position:fixed;z-index:6;left:50%;top:50%;transform:translate(-50%,10px);width:min(260px,70vw)}
+
+/* AUTH / LOGIN SCREEN */
+#authScreen{z-index:30;justify-content:flex-start}
+.authWrap{width:100%;max-width:400px;display:flex;flex-direction:column;gap:14px;margin:auto 0;padding:8px 0}
+.brandMark{display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px}
+.emblem{
+  width:64px;height:64px;border-radius:18px;position:relative;
+  display:grid;place-items:center;
+  background:radial-gradient(circle at 35% 25%,rgba(255,23,58,.28),#07070a 72%);
+  border:1.5px solid rgba(255,255,255,.85);
+  box-shadow:0 0 22px rgba(255,255,255,.28),0 0 40px rgba(255,23,58,.45);
+}
+.emblem svg{width:34px;height:34px;filter:drop-shadow(0 0 8px rgba(255,23,58,.85))}
+.brandTitle{
+  font-size:31px;font-weight:700;letter-spacing:2.4px;text-transform:uppercase;color:#fff;
+  text-shadow:0 0 14px rgba(255,255,255,.55),0 0 30px rgba(255,23,58,.48);
+  line-height:1.05;
+}
+.brandSub{font-size:12px;letter-spacing:.6px;color:var(--muted);text-transform:uppercase}
+
+.authCard{
+  background:linear-gradient(180deg,rgba(15,15,20,.92) 0%,rgba(7,7,10,.96) 100%);
+  border:1px solid rgba(255,255,255,.22);
+  border-radius:20px;padding:20px;display:flex;flex-direction:column;gap:14px;
+  box-shadow:var(--glow-panel);
+  backdrop-filter:blur(14px);
+}
+.authCard.shake{animation:shake .34s ease}
+@keyframes shake{
+  0%,100%{transform:translateX(0)}
+  20%,60%{transform:translateX(-7px)}
+  40%,80%{transform:translateX(7px)}
+}
+.tabs{
+  display:grid;grid-template-columns:1fr 1fr;gap:6px;padding:4px;
+  background:#050507;border:1px solid var(--line);border-radius:12px;
+}
+.tab{
+  padding:9px 8px;font-size:12px;letter-spacing:.8px;text-transform:uppercase;
+  background:transparent;color:var(--muted);border:1px solid transparent;border-radius:9px;box-shadow:none;
+}
+.tab:hover{color:#fff;background:rgba(255,255,255,.05);box-shadow:none;border-color:transparent}
+.tab.active{
+  background:var(--red);color:#fff;border-color:rgba(255,255,255,.55);
+  box-shadow:0 0 16px rgba(255,23,58,.55);
+}
+.field{display:flex;flex-direction:column;gap:6px}
+.field label{font-size:11px;font-weight:700;letter-spacing:.9px;text-transform:uppercase;color:#d4d4d8}
+.pwWrap{position:relative;display:flex;align-items:center}
+.pwWrap input{padding-right:52px}
+.pwToggle{
+  position:absolute;right:6px;padding:6px 10px;font-size:10px;border-radius:8px;
+  background:rgba(255,255,255,.08);color:#fff;border:1px solid rgba(255,255,255,.2);
+  box-shadow:none;letter-spacing:.5px;
+}
+.pwToggle:hover{border-color:#fff;box-shadow:0 0 10px rgba(255,255,255,.25)}
+input{
+  width:100%;font-size:15px;padding:12px 14px;border-radius:11px;
+  border:1px solid rgba(255,255,255,.2);background:#050508;color:#fff;outline:none;
+  transition:border-color .16s ease,box-shadow .16s ease;
+}
+input::placeholder{color:#7a7a85}
+input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 16px rgba(255,23,58,.38),0 0 10px rgba(255,255,255,.2)}
+.authMeta{display:flex;justify-content:space-between;align-items:center;font-size:12px;color:#d4d4d8}
+.check{display:flex;align-items:center;gap:8px;cursor:pointer;user-select:none}
+.check input{width:16px;height:16px;accent-color:var(--red);cursor:pointer;box-shadow:none}
+.authError{
+  font-size:12px;line-height:1.35;color:#ff8fa3;text-align:center;min-height:16px;
+  text-shadow:0 0 10px rgba(255,23,58,.5);
+}
+.divider{display:flex;align-items:center;gap:10px;font-size:10px;letter-spacing:1.2px;text-transform:uppercase;color:#a1a1aa}
+.divider::before,.divider::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,transparent,rgba(255,255,255,.28),transparent)}
+.authNote{font-size:11px;color:#9ca3af;text-align:center;line-height:1.4}
+
+/* Lobby panel */
+#lobby{z-index:10}
+.card{width:100%;max-width:420px;display:flex;flex-direction:column;gap:12px}
+.acctBar{
+  display:flex;align-items:center;justify-content:space-between;gap:10px;
+  background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:9px 12px;
+  box-shadow:0 0 16px rgba(255,255,255,.06);
+}
+.acctInfo{display:flex;align-items:center;gap:10px;min-width:0}
+.acctDot{width:10px;height:10px;border-radius:50%;background:var(--red);box-shadow:0 0 10px var(--red),0 0 4px #fff;flex-shrink:0}
+.acctName{font-size:13px;font-weight:700;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 0 8px rgba(255,255,255,.35)}
+.acctSub{font-size:10px;color:#a1a1aa;letter-spacing:.3px}
+.acctBar button{padding:7px 11px;font-size:10px;border-radius:8px}
+
+.hero h1{
+  font-size:28px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;color:#fff;
+  display:flex;align-items:center;flex-wrap:wrap;gap:8px;
+  text-shadow:0 0 14px rgba(255,255,255,.45),0 0 28px rgba(255,23,58,.4);
+}
+.pill{font-size:10px;text-transform:uppercase;letter-spacing:.8px;padding:3px 9px;border-radius:99px;background:var(--red-dim);color:#fff;border:1px solid var(--red);box-shadow:0 0 14px rgba(255,23,58,.45)}
+.hero p{font-size:12.5px;color:#a1a1aa;line-height:1.45;margin-top:4px}
+
+.section{
+  background:var(--surface);border:1px solid rgba(255,255,255,.18);border-radius:16px;padding:14px;
+  display:flex;flex-direction:column;gap:10px;
+  box-shadow:0 0 26px rgba(255,23,58,.08),0 14px 36px rgba(0,0,0,.65);
+  backdrop-filter:blur(10px);
+}
+.label{font-size:11px;text-transform:uppercase;letter-spacing:.9px;color:#e4e4e7;font-weight:700;text-shadow:0 0 8px rgba(255,255,255,.2)}
+.row{display:flex;gap:8px}
+.row>*{flex:1}
+#name,#code{text-align:center}
+#code{letter-spacing:4px;font-family:"Chakra Petch",sans-serif;font-weight:700}
+
+/* Enrolled profile preview */
+#scanSummary{display:flex;align-items:center;gap:12px;background:#050508;border:1px solid var(--line);border-radius:12px;padding:10px}
+#scanThumb{width:54px;height:82px;border-radius:8px;object-fit:cover;background:#121218;border:1px solid rgba(255,255,255,.24);flex-shrink:0}
+#scanMeta{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+#scanState{font-size:13px;font-weight:700;color:#fca5a5}
+#scanState.ok{color:#fff;text-shadow:0 0 10px rgba(255,255,255,.55)}
+#scanSub{font-size:11.5px;color:#a1a1aa;line-height:1.3}
+.swatches{display:flex;gap:6px;align-items:center;margin-top:2px}
+.swatch{width:17px;height:17px;border-radius:5px;border:1px solid rgba(255,255,255,.55)}
+.swatchLabel{font-size:10px;color:#a1a1aa;margin-right:4px}
+
+/* Roster list in lobby */
+#roster{display:flex;flex-direction:column;gap:6px}
+.playerItem{display:flex;align-items:center;gap:10px;background:#050508;border:1px solid var(--line);border-radius:10px;padding:8px 10px}
+.playerDot{width:10px;height:10px;border-radius:50%;flex-shrink:0;box-shadow:0 0 8px currentColor}
+.playerThumb{width:28px;height:42px;border-radius:5px;object-fit:cover;background:#121218;flex-shrink:0}
+.playerInfo{flex:1;min-width:0;font-size:13px;font-weight:700;display:flex;flex-direction:column}
+.playerInfo small{font-size:11px;font-weight:500;color:#a1a1aa}
+.roomCodeBox{display:flex;justify-content:space-between;align-items:center;background:#050508;border:1px dashed var(--red);border-radius:10px;padding:10px 14px;box-shadow:inset 0 0 18px rgba(255,23,58,.12)}
+.roomCodeBox b{font-size:24px;letter-spacing:4px;color:#fff;text-shadow:0 0 12px rgba(255,255,255,.6),0 0 22px rgba(255,23,58,.7)}
+
+#status{font-size:12px;color:#fda4af;min-height:18px;text-align:center;line-height:1.35;text-shadow:0 0 10px rgba(255,23,58,.4)}
+
+/* Full-body enrollment overlay */
+#scanner{position:fixed;z-index:20;inset:0;pointer-events:none;display:flex;flex-direction:column;justify-content:space-between;padding:calc(env(safe-area-inset-top) + 12px) 14px calc(env(safe-area-inset-bottom) + 16px)}
+#scanTop{display:flex;justify-content:space-between;align-items:center;gap:8px}
+#scanChips{display:flex;flex-wrap:wrap;gap:5px;justify-content:center;margin-top:8px}
+.chip{font-size:11px;font-weight:700;padding:4px 9px;border-radius:99px;background:#050507cc;border:1px solid rgba(255,255,255,.26);color:#a1a1aa}
+.chip.on{background:rgba(255,23,58,.24);border-color:#fff;color:#fff;box-shadow:0 0 12px rgba(255,23,58,.65),0 0 6px rgba(255,255,255,.4)}
+#scanBottom{background:rgba(7,7,10,.88);border:1px solid rgba(255,255,255,.22);border-radius:16px;padding:12px;display:flex;flex-direction:column;gap:8px;backdrop-filter:blur(10px);pointer-events:auto;box-shadow:var(--glow-panel)}
+#scanHint{font-size:13.5px;font-weight:600;text-align:center;color:#fff;text-shadow:0 0 8px rgba(255,255,255,.3)}
+#scanProgressWrap{height:6px;border-radius:99px;background:rgba(255,255,255,.14);overflow:hidden}
+#scanProgress{height:100%;width:0%;background:linear-gradient(90deg,var(--red),#fff);transition:width .12s linear;box-shadow:0 0 12px rgba(255,23,58,.8)}
+#scanCount{position:fixed;z-index:21;top:40%;left:0;width:100%;text-align:center;font-size:70px;font-weight:700;color:#fff;text-shadow:0 0 20px #fff,0 0 42px var(--red);pointer-events:none}
+
+/* Practice toolbar & live threshold tuning drawer */
+#practiceBar{position:fixed;z-index:6;left:12px;top:calc(env(safe-area-inset-top) + 64px);display:flex;flex-wrap:wrap;gap:6px;pointer-events:auto;max-width:74vw}
+#practiceBar button{font-size:10.5px;padding:6px 10px;border-radius:99px;background:rgba(7,7,10,.86);color:#fff;border:1px solid rgba(255,255,255,.24);box-shadow:none}
+#practiceBar button.active{background:rgba(255,23,58,.28);border-color:#fff;color:#fff;box-shadow:0 0 12px rgba(255,23,58,.6)}
+#telemetry{font-size:10px;letter-spacing:.3px;background:#050507cc;border:1px solid rgba(255,255,255,.22);padding:3px 8px;border-radius:99px;color:#fff;font-variant-numeric:tabular-nums}
+#tunePanel{position:fixed;z-index:25;left:50%;bottom:calc(env(safe-area-inset-bottom) + 128px);transform:translateX(-50%);width:min(360px,92vw);background:rgba(7,7,10,.96);border:1px solid #fff;border-radius:16px;padding:12px 14px;display:flex;flex-direction:column;gap:8px;backdrop-filter:blur(12px);pointer-events:auto;box-shadow:0 0 0 100vmax rgba(0,0,0,.62),var(--glow-panel)}
+#tunePanel .row button{font-size:10.5px;padding:7px 4px;border-radius:8px}
+#tunePanel input[type="range"]{width:100%;accent-color:var(--red);padding:0;height:24px;background:transparent;border:0;box-shadow:none}
+.tuneHead{display:flex;justify-content:space-between;align-items:center;font-size:12px;font-weight:700;color:#fff}
+.tuneMeta{font-size:11px;color:#a1a1aa;text-align:center}
+
+.hide{display:none!important}
+</style>
+</head>
+<body>
+<video id="cam" autoplay playsinline muted></video>
+<canvas id="cv"></canvas>
+<div id="foes"></div>
+
+<div id="hud" class="hide">
+  <div id="top">
+    <div>
+      <b id="me"></b>
+      <div class="bar"><i id="myhp"></i></div>
+    </div>
+    <div id="topRight">
+      <b id="left"></b>
+      <span id="reidBadge">Loading AI…</span>
+      <span id="telemetry" class="hide">-- FPS</span>
+      <button id="tuneBtn" class="alt" style="font-size:10px;padding:3px 8px;border-radius:99px">Tune Re-ID</button>
+    </div>
+  </div>
+</div>
+
+<div id="practiceBar" class="hide">
+  <button id="pracExit">Exit</button>
+  <button id="pracAny" class="active">Any Person</button>
+  <button id="pracProf">My Profile</button>
+  <button id="pracFlip">Flip Cam</button>
+</div>
+
+<div id="tunePanel" class="hide">
+  <div class="tuneHead">
+    <span>Re-ID Match Threshold</span>
+    <span id="tuneVal" style="color:var(--c)">48%</span>
+  </div>
+  <input id="tuneSlider" type="range" min="32" max="78" step="1" value="48">
+  <div class="row">
+    <button class="alt" data-preset="40">Dim</button>
+    <button class="alt" data-preset="48">Balanced</button>
+    <button class="alt" data-preset="58">Bright</button>
+    <button class="alt" data-preset="68">Strict</button>
+  </div>
+  <div class="tuneMeta" id="tuneMeta">Lower threshold helps in dim or shifting light; higher prevents false locks in crowds.</div>
+  <button id="tuneClose" class="alt" style="padding:7px;font-size:12px">Done</button>
+</div>
+
+<div id="msg"></div>
+<div id="btns" class="hide">
+  <button id="rel">Reload</button>
+  <button id="fire">Fire</button>
+</div>
+<button id="againOverlay" class="hide">Rematch</button>
+
+<!-- Full-body enrollment camera overlay -->
+<div id="scanner" class="hide">
+  <div>
+    <div id="scanTop">
+      <button id="scanCancel" class="alt" style="padding:10px 14px">Back</button>
+      <b style="text-shadow:0 2px 6px #000">Full-Body Scan</b>
+      <button id="scanFlip" class="alt" style="padding:10px 14px">Flip Cam</button>
+    </div>
+    <div id="scanChips">
+      <span class="chip" id="chHead">Head</span>
+      <span class="chip" id="chTorso">Torso</span>
+      <span class="chip" id="chArms">Arms</span>
+      <span class="chip" id="chLegs">Legs</span>
+      <span class="chip" id="chEmb">AI Re-ID</span>
+    </div>
+  </div>
+  <div id="scanBottom">
+    <div id="scanHint">Step back until your full body fits inside the frame.</div>
+    <div id="scanProgressWrap"><div id="scanProgress"></div></div>
+    <div class="row">
+      <button id="scanAuto" class="good">Auto Scan (3s)</button>
+      <button id="scanNow">Capture Now</button>
+    </div>
+  </div>
+</div>
+<div id="scanCount" class="hide"></div>
+
+<!-- Login / Create Account Screen -->
+<main id="authScreen" class="screen">
+  <div class="authWrap">
+    <div class="brandMark">
+      <div class="emblem" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="7.5" stroke="#ff173a"/>
+          <path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
+          <circle cx="12" cy="12" r="2" fill="#ffffff" stroke="none"/>
+        </svg>
+      </div>
+      <div class="brandTitle">Last Standing AR</div>
+      <div class="brandSub">Full-Body Re-ID Tactical Arena</div>
+    </div>
+
+    <section class="authCard" id="authCard" aria-label="Player Sign In">
+      <div class="tabs" role="tablist">
+        <button type="button" class="tab active" id="tabLogin" role="tab" aria-selected="true">Sign In</button>
+        <button type="button" class="tab" id="tabSignup" role="tab" aria-selected="false">Create Account</button>
+      </div>
+
+      <form id="authForm" autocomplete="on" novalidate style="display:flex;flex-direction:column;gap:12px">
+        <div class="field">
+          <label for="authUser">Callsign or Email</label>
+          <input id="authUser" name="username" type="text" placeholder="e.g. Ghost07 or you@mail.com" maxlength="48" autocomplete="username" required>
+        </div>
+
+        <div class="field hide" id="displayNameWrap">
+          <label for="authDisplay">In-Game Name</label>
+          <input id="authDisplay" name="nickname" type="text" placeholder="Displayed to opponents" maxlength="12" autocomplete="nickname">
+        </div>
+
+        <div class="field">
+          <label for="authPass">Password</label>
+          <div class="pwWrap">
+            <input id="authPass" name="password" type="password" placeholder="Minimum 6 characters" maxlength="64" autocomplete="current-password" required>
+            <button type="button" class="pwToggle" id="pwToggle" aria-label="Show password">SHOW</button>
+          </div>
+        </div>
+
+        <div class="field hide" id="confirmPassWrap">
+          <label for="authConfirm">Confirm Password</label>
+          <input id="authConfirm" name="confirmPassword" type="password" placeholder="Re-enter password" maxlength="64" autocomplete="new-password">
+        </div>
+
+        <div class="authMeta">
+          <label class="check">
+            <input id="authRemember" type="checkbox" checked>
+            <span>Remember session</span>
+          </label>
+          <span id="authHint" style="color:#71717a;font-size:11px">Local profile</span>
+        </div>
+
+        <div class="authError" id="authError" role="alert"></div>
+
+        <button type="submit" id="authSubmit" class="danger">Enter Arena</button>
+      </form>
+
+      <div class="divider">or</div>
+
+      <button type="button" id="guestBtn" class="alt">Continue as Guest</button>
+      <p class="authNote">Accounts, full-body scans, and Re-ID settings are stored locally in this browser. No password is sent over the network.</p>
+    </section>
+  </div>
+</main>
+
+<!-- Main Lobby -->
+<div id="lobby" class="screen hide">
+  <div class="card">
+    <div class="acctBar">
+      <div class="acctInfo">
+        <span class="acctDot"></span>
+        <div style="min-width:0">
+          <div class="acctName" id="acctName">Player</div>
+          <div class="acctSub" id="acctSub">Signed in</div>
+        </div>
+      </div>
+      <button type="button" id="logoutBtn" class="alt">Log Out</button>
+    </div>
+
+    <div class="hero">
+      <h1>Last Standing AR <span class="pill">Full-Body Re-ID</span></h1>
+      <p>Play in a clear open space with people who agree to be filmed. Players are recognized by their full-body skeleton, clothing profile, and MobileNet visual embedding.</p>
+    </div>
+
+    <div class="section" id="setupSection">
+      <div class="label">1. Player Profile</div>
+      <input id="name" placeholder="Your callsign" maxlength="12" autocomplete="off">
+      <div id="scanSummary">
+        <img id="scanThumb" alt="Full-body scan preview" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='54' height='82' viewBox='0 0 54 82'%3E%3Crect width='54' height='82' fill='%2308080b'/%3E%3Ccircle cx='27' cy='18' r='8' fill='%2327272a' stroke='%23ff173a' stroke-width='1.5'/%3E%3Crect x='17' y='28' width='20' height='26' rx='6' fill='%2318181d' stroke='%23ffffff' stroke-opacity='.5'/%3E%3Crect x='17' y='55' width='8' height='22' rx='3' fill='%2318181d' stroke='%23ff173a' stroke-opacity='.6'/%3E%3Crect x='29' y='55' width='8' height='22' rx='3' fill='%2318181d' stroke='%23ff173a' stroke-opacity='.6'/%3E%3C/svg%3E">
+        <div id="scanMeta">
+          <div id="scanState">Not scanned yet</div>
+          <div id="scanSub">Scan your full body (front camera + prop/mirror, or rear camera with a friend).</div>
+          <div class="swatches hide" id="scanSwatches">
+            <span class="swatch" id="swHead"></span><span class="swatchLabel">Head</span>
+            <span class="swatch" id="swUpper"></span><span class="swatchLabel">Upper</span>
+            <span class="swatch" id="swLower"></span><span class="swatchLabel">Lower</span>
+          </div>
+        </div>
+      </div>
+      <button id="openScan">Scan Full Body</button>
+    </div>
+
+    <div class="section" id="connectSection">
+      <div class="label">2. Play or Practice</div>
+      <button id="host">Create room</button>
+      <div class="row">
+        <input id="code" placeholder="CODE" maxlength="4" autocapitalize="characters" style="flex:1.1">
+        <button id="join" class="alt" style="flex:1">Join room</button>
+      </div>
+      <div class="row">
+        <button id="startPractice" class="good" style="flex:1.4">Solo Practice</button>
+        <button id="lobbyTune" class="alt" style="flex:1">Tune Re-ID</button>
+      </div>
+    </div>
+
+    <div class="section hide" id="roomSection">
+      <div class="label">Room Lobby</div>
+      <div class="roomCodeBox">
+        <span style="font-size:12px;color:#9cb0cc">ROOM CODE</span>
+        <b id="roomCodeText">----</b>
+      </div>
+      <div id="roster"></div>
+      <div class="row">
+        <button id="startMatch" class="good hide">Start match</button>
+        <button id="leaveRoom" class="alt">Leave</button>
+      </div>
+      <div style="font-size:11px;color:#8fa4c2;text-align:center">Wait for 2–4 players, then the host starts the match.</div>
+    </div>
+
+    <p id="status" role="status"></p>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/pose-detection@2.1.3/dist/pose-detection.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+'use strict';
+
+const savedThresh = (() => {
+  try {
+    const v = parseFloat(localStorage.getItem('lsar_match_thresh'));
+    return Number.isFinite(v) && v >= 0.32 && v <= 0.78 ? v : 0.48;
+  } catch { return 0.48; }
+})();
+
+const CONFIG = {
+  hp: 100,
+  damage: { head: 32, body: 14, limb: 7 },
+  mag: 30,
+  reloadMs: 2200,
+  fireGapMs: 130,
+  minPoseScore: 0.25,
+  minKpScore: 0.25,
+  minMatchScore: savedThresh,
+  hysteresisBonus: 0.08,
+  trackTtlMs: 2200,
+  embRefreshMs: 1400,
+  maxPlayers: 4
+};
+
+// Palette assigned automatically for HUD clarity (glowing red & white theme).
+const BADGE_COLS = ['#ff173a', '#ffffff', '#ff5c77', '#d4d4d8'];
+
+// MoveNet 17-keypoint skeleton & anatomical groups
+const BONES = [
+  [5,6],[5,7],[7,9],[6,8],[8,10],
+  [5,11],[6,12],[11,12],
+  [11,13],[13,15],[12,14],[14,16]
+];
+const LIMB_BONES = [[5,7],[7,9],[6,8],[8,10],[11,13],[13,15],[12,14],[14,16]];
+const KP_HEAD = [0,1,2,3,4];
+const KP_TORSO = [5,6,11,12];
+const KP_ARMS = [7,8,9,10];
+const KP_LEGS = [13,14,15,16];
+
+const $ = id => document.getElementById(id);
+const cv = $('cv'), g = cv.getContext('2d');
+const cam = $('cam');
+
+// Offscreen canvases for color histograms & MobileNet crop
+const histCv = document.createElement('canvas');
+const histCtx = histCv.getContext('2d', { willReadFrequently: true });
+histCv.width = histCv.height = 16;
+
+const cropCv = document.createElement('canvas');
+const cropCtx = cropCv.getContext('2d');
+cropCv.width = cropCv.height = 160;
+
+const thumbCv = document.createElement('canvas');
+const thumbCtx = thumbCv.getContext('2d');
+thumbCv.width = 64;
+thumbCv.height = 96;
+
+// App state
+let stream = null, facing = 'environment';
+let poseModel = null, cocoModel = null, reidModel = null, usingPose = false, reidReady = false, reidLoading = false;
+let detectRunning = false, drawRunning = false;
+let mode = 'lobby'; // 'lobby' | 'scan' | 'match' | 'practice'
+let practiceKind = 'any'; // 'any' | 'profile'
+let pracStats = { hits: 0, heads: 0, kos: 0 };
+const pracTargetHp = new Map();
+let detMs = 0, detFps = 0, lastDetTick = 0, bestMatchSeen = 0;
+let peer = null, name = '', isHost = false, code = '';
+let myProfile = null; // { regions, ratios, emb, dom, thumb, hasEmb }
+let players = [];
+const conns = {}, called = new Set();
+let ammo = 0, reloading = false, reloadAt = 0, live = false, playing = false;
+let lastShot = 0, flash = 0, rc = 0, hitAt = 0, hurtAt = 0, zoneText = '', shownHp = 100;
+let held = null, timers = [], scanTimer = null, scanCountdown = 0, capturing = false;
+let audio = null;
+
+// Live detections & Re-ID tracking memory
+let seen = [], seenAt = 0;
+let nextLocalTrackId = 1;
+const tracks = new Map(); // trackId -> { bbox, cx, cy, lastSeen, emb, embAt, ema: {playerId:score}, assignedId, conf, parts }
+
+const say = t => $('status').textContent = t;
+const mine = () => peer && players.find(p => p.id === peer.id);
+
+/* =========================
+   AUDIO HELPERS
+========================= */
+function ensureAudio() {
+  if (!audio) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (AC) audio = new AC();
+  }
+  if (audio && audio.state === 'suspended') {
+    audio.resume().catch(() => {});
+  }
+}
+function beep(freq, dur = 0.08) {
+  if (!audio) return;
+  try {
+    const o = audio.createOscillator(), v = audio.createGain();
+    o.frequency.value = freq; o.type = 'square'; v.gain.value = 0.07;
+    o.connect(v).connect(audio.destination);
+    o.start(); o.stop(audio.currentTime + dur);
+  } catch {}
+}
+function noise(dur, freq, vol, at = 0) {
+  if (!audio) return;
+  try {
+    const n = Math.max(1, (audio.sampleRate * dur) | 0);
+    const b = audio.createBuffer(1, n, audio.sampleRate), d = b.getChannelData(0);
+    for (let i = 0; i < n; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / n, 3);
+    const src = audio.createBufferSource(), f = audio.createBiquadFilter(), a = audio.createGain();
+    src.buffer = b; f.type = 'lowpass'; f.frequency.value = freq; a.gain.value = vol;
+    src.connect(f).connect(a).connect(audio.destination);
+    src.start(audio.currentTime + at);
+  } catch {}
+}
+const sfxShot = () => { noise(0.24, 2600, 0.65); noise(0.45, 500, 0.85); noise(0.04, 9000, 0.35); };
+
+/* =========================
+   CAMERA & MODEL LOADING
+========================= */
+async function startCamera(nextFacing = facing) {
+  if (stream && facing === nextFacing && stream.active) return;
+  if (stream) {
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+  }
+  facing = nextFacing;
+  say('Allow camera access…');
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: facing, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  cam.srcObject = stream;
+  cam.classList.toggle('mirror', facing === 'user');
+  await cam.play();
+  // Push updated stream to active WebRTC calls when switching back to rear cam
+  const newTrack = stream.getVideoTracks()[0];
+  if (peer && peer.connections) {
+    Object.values(peer.connections).flat().forEach(c => {
+      if (c && c.peerConnection) {
+        c.peerConnection.getSenders().forEach(s => {
+          if (s.track && s.track.kind === 'video') s.replaceTrack(newTrack).catch(() => {});
+        });
+      }
+    });
+  }
+}
+
+async function ensureModels() {
+  if (!poseModel && !cocoModel) {
+    say('Loading full-body pose detection…');
+    try {
+      await tf.ready();
+      poseModel = await poseDetection.createDetector(
+        poseDetection.SupportedModels.MoveNet,
+        {
+          modelType: poseDetection.movenet.modelType.MULTIPOSE_LIGHTNING,
+          enableTracking: true,
+          trackerType: poseDetection.TrackerType.BoundingBox,
+          enableSmoothing: true,
+          minPoseScore: CONFIG.minPoseScore,
+          multiPoseMaxDimension: 256
+        }
+      );
+      usingPose = true;
+    } catch (e) {
+      console.warn('MoveNet failed, falling back to COCO-SSD', e);
+      cocoModel = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
+      usingPose = false;
+    }
+  }
+  if (!reidModel && !reidLoading) {
+    reidLoading = true;
+    $('reidBadge').textContent = 'Loading Re-ID…';
+    // Load MobileNetV2 (alpha 0.50) asynchronously so pose scanning works right away
+    mobilenet.load({ version: 2, alpha: 0.50 })
+      .then(m => {
+        reidModel = m;
+        reidReady = true;
+        reidLoading = false;
+        $('reidBadge').textContent = 'Full-Body + MobileNet Re-ID';
+        $('chEmb').classList.add('on');
+      })
+      .catch(e => {
+        console.warn('MobileNet Re-ID unavailable, using appearance descriptor only', e);
+        reidLoading = false;
+        $('reidBadge').textContent = 'Full-Body Appearance Re-ID';
+      });
+  }
+  if (!detectRunning) { detectRunning = true; detectLoop(); }
+  if (!drawRunning) { drawRunning = true; drawLoop(); }
+}
+
+/* =========================
+   GEOMETRY & FULL-BODY PARTS
+========================= */
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+
+function kpOk(k, i) {
+  return Boolean(k && k[i] && k[i].score >= CONFIG.minKpScore);
+}
+
+function getBodyParts(p) {
+  const k = p.k;
+  if (!k) return { head: false, torso: false, arms: false, legs: false, full: false, count: 0 };
+  const head = KP_HEAD.some(i => kpOk(k, i));
+  const torso = KP_TORSO.filter(i => kpOk(k, i)).length >= 3;
+  const arms = KP_ARMS.filter(i => kpOk(k, i)).length >= 2;
+  const legs = KP_LEGS.filter(i => kpOk(k, i)).length >= 2;
+  const count = [head, torso, arms, legs].filter(Boolean).length;
+  return { head, torso, arms, legs, full: head && torso && legs, count };
+}
+
+function clampRect(x, y, w, h, vw, vh) {
+  const x0 = clamp(x, 0, Math.max(0, vw - 2));
+  const y0 = clamp(y, 0, Math.max(0, vh - 2));
+  const x1 = clamp(x + w, x0 + 2, vw);
+  const y1 = clamp(y + h, y0 + 2, vh);
+  return [x0, y0, x1 - x0, y1 - y0];
+}
+
+function distToSegment(px, py, x1, y1, x2, y2) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-4) return Math.hypot(px - x1, py - y1);
+  const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
+  return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
+}
+
+function pointInPoly(px, py, pts) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+    const hit = ((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi) || 1e-6) + xi);
+    if (hit) inside = !inside;
+  }
+  return inside;
+}
+
+function bodyScale(p) {
+  const k = p.k;
+  if (k && kpOk(k, 5) && kpOk(k, 6)) {
+    return Math.max(18, Math.hypot(k[5].x - k[6].x, k[5].y - k[6].y));
+  }
+  if (k && kpOk(k, 11) && kpOk(k, 12)) {
+    return Math.max(16, Math.hypot(k[11].x - k[12].x, k[11].y - k[12].y) * 1.15);
+  }
+  return Math.max(18, p.bbox[2] * 0.42);
+}
+
+// Anatomical region boxes derived from full-body keypoints
+function getRegionBoxes(p, vw, vh) {
+  const [bx, by, bw, bh] = p.bbox;
+  const k = p.k;
+  const boxes = {};
+  if (k) {
+    // Head box
+    const hPts = KP_HEAD.filter(i => kpOk(k, i)).map(i => k[i]);
+    if (hPts.length) {
+      const s = bodyScale(p);
+      const cx = hPts.reduce((a, q) => a + q.x, 0) / hPts.length;
+      const cy = hPts.reduce((a, q) => a + q.y, 0) / hPts.length;
+      boxes.head = clampRect(cx - s * 0.42, cy - s * 0.55, s * 0.84, s * 0.95, vw, vh);
+    }
+    // Upper torso box (shoulders -> hips)
+    const sh = [5,6].filter(i => kpOk(k, i)).map(i => k[i]);
+    const hip = [11,12].filter(i => kpOk(k, i)).map(i => k[i]);
+    if (sh.length && hip.length) {
+      const all = sh.concat(hip);
+      const minX = Math.min(...all.map(q => q.x)), maxX = Math.max(...all.map(q => q.x));
+      const minY = Math.min(...sh.map(q => q.y)), maxY = Math.max(...hip.map(q => q.y));
+      const padX = Math.max(4, (maxX - minX) * 0.14);
+      if (maxY - minY > 8) {
+        boxes.upper = clampRect(minX - padX, minY, (maxX - minX) + padX * 2, maxY - minY, vw, vh);
+      }
+    }
+    // Lower body box (hips -> knees/ankles)
+    const legPts = KP_LEGS.filter(i => kpOk(k, i)).map(i => k[i]);
+    if (hip.length && legPts.length) {
+      const all = hip.concat(legPts);
+      const minX = Math.min(...all.map(q => q.x)), maxX = Math.max(...all.map(q => q.x));
+      const minY = Math.min(...hip.map(q => q.y)), maxY = Math.max(...legPts.map(q => q.y));
+      const padX = Math.max(4, (maxX - minX) * 0.12);
+      if (maxY - minY > 10) {
+        boxes.lower = clampRect(minX - padX, minY, (maxX - minX) + padX * 2, maxY - minY, vw, vh);
+      }
+    }
+  }
+  // Fallbacks if keypoints missing (e.g. COCO-SSD or tight frame)
+  if (!boxes.head) boxes.head = clampRect(bx + bw * 0.25, by, bw * 0.5, bh * 0.18, vw, vh);
+  if (!boxes.upper) boxes.upper = clampRect(bx + bw * 0.18, by + bh * 0.18, bw * 0.64, bh * 0.34, vw, vh);
+  if (!boxes.lower) boxes.lower = clampRect(bx + bw * 0.18, by + bh * 0.52, bw * 0.64, bh * 0.44, vw, vh);
+  return boxes;
+}
+
+function getRatios(p) {
+  const k = p.k;
+  if (!k) return null;
+  if (kpOk(k,5) && kpOk(k,6) && kpOk(k,11) && kpOk(k,12)) {
+    const shW = Math.hypot(k[5].x - k[6].x, k[5].y - k[6].y);
+    const hipW = Math.hypot(k[11].x - k[12].x, k[11].y - k[12].y);
+    const midShY = (k[5].y + k[6].y) / 2, midHipY = (k[11].y + k[12].y) / 2;
+    const torsoH = Math.max(8, Math.abs(midHipY - midShY));
+    let legRatio = 0;
+    const ankles = [15,16].filter(i => kpOk(k, i)).map(i => k[i]);
+    if (ankles.length) {
+      const ankleY = ankles.reduce((a,q) => a + q.y, 0) / ankles.length;
+      legRatio = clamp((ankleY - midHipY) / torsoH, 0.5, 2.5);
+    }
+    return [
+      clamp(shW / torsoH, 0.2, 2.0),
+      clamp(hipW / Math.max(8, shW), 0.3, 1.5),
+      legRatio
+    ];
+  }
+  return null;
+}
+
+// Exact full-body hit-zone test (head circle, torso quad, arm/leg bone capsules)
+function hitZone(p, cx, cy) {
+  const k = p.k;
+  const [bx, by, bw, bh] = p.bbox;
+  if (!k) {
+    if (cx < bx || cx > bx + bw || cy < by || cy > by + bh) return null;
+    const ry = (cy - by) / Math.max(1, bh);
+    if (ry < 0.2) return 'head';
+    if (ry < 0.55) return 'body';
+    return 'limb';
+  }
+
+  const sc = bodyScale(p);
+
+  // 1. Head circle
+  const headPts = KP_HEAD.filter(i => kpOk(k, i)).map(i => k[i]);
+  if (headPts.length) {
+    const hx = headPts.reduce((a,q) => a + q.x, 0) / headPts.length;
+    const hy = headPts.reduce((a,q) => a + q.y, 0) / headPts.length;
+    const hr = sc * 0.42;
+    if (Math.hypot(cx - hx, cy - hy) <= hr) return 'head';
+  }
+
+  // 2. Torso polygon (expanded slightly for fair hit registration)
+  if (kpOk(k,5) && kpOk(k,6) && kpOk(k,11) && kpOk(k,12)) {
+    const poly = [k[5], k[6], k[12], k[11]];
+    if (pointInPoly(cx, cy, poly)) return 'body';
+    // Small cushion around torso edges
+    const pad = sc * 0.14;
+    if (
+      distToSegment(cx, cy, k[5].x, k[5].y, k[11].x, k[11].y) <= pad ||
+      distToSegment(cx, cy, k[6].x, k[6].y, k[12].x, k[12].y) <= pad ||
+      distToSegment(cx, cy, k[5].x, k[5].y, k[6].x, k[6].y) <= pad ||
+      distToSegment(cx, cy, k[11].x, k[11].y, k[12].x, k[12].y) <= pad
+    ) return 'body';
+  } else {
+    const tPts = KP_TORSO.filter(i => kpOk(k, i)).map(i => k[i]);
+    if (tPts.length >= 2) {
+      const xs = tPts.map(q => q.x), ys = tPts.map(q => q.y);
+      const pad = sc * 0.15;
+      if (cx >= Math.min(...xs) - pad && cx <= Math.max(...xs) + pad &&
+          cy >= Math.min(...ys) - pad && cy <= Math.max(...ys) + pad) return 'body';
+    }
+  }
+
+  // 3. Arm & leg bone capsules
+  const limbRad = sc * 0.24;
+  for (const [a, b] of LIMB_BONES) {
+    if (kpOk(k, a) && kpOk(k, b)) {
+      if (distToSegment(cx, cy, k[a].x, k[a].y, k[b].x, k[b].y) <= limbRad) return 'limb';
+    }
+  }
+
+  return null;
+}
+
+/* =========================
+   APPEARANCE DESCRIPTOR + MOBILENET RE-ID
+========================= */
+// 20-bin normalized histogram per anatomical region:
+// 12 hue bins (sat-weighted) + 4 saturation bins + 4 luminance bins
+function extractRegionHist(rect) {
+  const [x, y, w, h] = rect;
+  if (w < 4 || h < 4 || !cam.videoWidth) return null;
+  histCtx.drawImage(cam, x, y, w, h, 0, 0, 16, 16);
+  const d = histCtx.getImageData(0, 0, 16, 16).data;
+  const vec = new Float32Array(20);
+  let sr = 0, sg = 0, sb = 0, cnt = 0;
+
+  for (let i = 0; i < d.length; i += 4) {
+    const r = d[i], gg = d[i + 1], b = d[i + 2];
+    sr += r; sg += gg; sb += b; cnt++;
+    const mx = Math.max(r, gg, b), mn = Math.min(r, gg, b), diff = mx - mn;
+    const v = mx / 255;
+    const s = mx === 0 ? 0 : diff / mx;
+
+    if (s > 0.16 && v > 0.12) {
+      let hue = 0;
+      if (mx === r) hue = ((gg - b) / diff + (gg < b ? 6 : 0)) / 6;
+      else if (mx === gg) hue = ((b - r) / diff + 2) / 6;
+      else hue = ((r - gg) / diff + 4) / 6;
+      const bin = Math.min(11, (hue * 12) | 0);
+      vec[bin] += 0.4 + s * 0.9;
+    }
+    vec[12 + Math.min(3, (s * 4) | 0)] += 0.65;
+    vec[16 + Math.min(3, (v * 4) | 0)] += 0.75;
+  }
+
+  // L2-normalize each sub-block so hue, saturation, and brightness balance fairly
+  const normBlock = (start, len, weight) => {
+    let sum = 0;
+    for (let i = start; i < start + len; i++) sum += vec[i] * vec[i];
+    const mag = Math.sqrt(sum);
+    if (mag > 1e-6) {
+      for (let i = start; i < start + len; i++) vec[i] = (vec[i] / mag) * weight;
+    }
+  };
+  normBlock(0, 12, 0.66);
+  normBlock(12, 4, 0.20);
+  normBlock(16, 4, 0.14);
+
+  // Quantize to compact 0..255 integers for tiny PeerJS payloads
+  const q = new Array(20);
+  for (let i = 0; i < 20; i++) q[i] = Math.round(clamp(vec[i], 0, 1) * 255);
+  const hex = '#' + [sr / cnt, sg / cnt, sb / cnt]
+    .map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+  return { q, hex };
+}
+
+function extractAppearance(p) {
+  const vw = cam.videoWidth, vh = cam.videoHeight;
+  const boxes = getRegionBoxes(p, vw, vh);
+  const regions = {}, dom = {};
+  for (const key of ['head', 'upper', 'lower']) {
+    const h = extractRegionHist(boxes[key]);
+    if (h) { regions[key] = h.q; dom[key] = h.hex; }
+  }
+  return { regions, dom, ratios: getRatios(p) };
+}
+
+function cosineArr(a, b) {
+  let dot = 0, ma = 0, mb = 0;
+  const n = Math.min(a.length, b.length);
+  for (let i = 0; i < n; i++) {
+    dot += a[i] * b[i];
+    ma += a[i] * a[i];
+    mb += b[i] * b[i];
+  }
+  if (ma < 1e-8 || mb < 1e-8) return 0;
+  return dot / (Math.sqrt(ma) * Math.sqrt(mb));
+}
+
+// Quantize L2-normalized Float32 embedding -> Int8 Base64 (~1.7 KB for 1280 dims)
+function packEmbedding(floatVec) {
+  let norm = 0, maxAbs = 0;
+  for (let i = 0; i < floatVec.length; i++) norm += floatVec[i] * floatVec[i];
+  norm = Math.sqrt(norm) || 1;
+  const normed = new Float32Array(floatVec.length);
+  for (let i = 0; i < floatVec.length; i++) {
+    const v = floatVec[i] / norm;
+    normed[i] = v;
+    const av = Math.abs(v);
+    if (av > maxAbs) maxAbs = av;
+  }
+  const scale = maxAbs || 1;
+  const u8 = new Uint8Array(floatVec.length);
+  for (let i = 0; i < floatVec.length; i++) {
+    u8[i] = (clamp(Math.round((normed[i] / scale) * 127), -127, 127)) & 0xff;
+  }
+  let bin = '';
+  for (let i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
+  return { s: +scale.toFixed(5), b: btoa(bin) };
+}
+
+const embCache = new WeakMap();
+function unpackEmbedding(packed) {
+  if (!packed || !packed.b) return null;
+  if (embCache.has(packed)) return embCache.get(packed);
+  try {
+    const bin = atob(packed.b);
+    const out = new Float32Array(bin.length);
+    let mag = 0;
+    for (let i = 0; i < bin.length; i++) {
+      let v = bin.charCodeAt(i);
+      if (v > 127) v -= 256;
+      const f = (v / 127) * (packed.s || 1);
+      out[i] = f;
+      mag += f * f;
+    }
+    mag = Math.sqrt(mag) || 1;
+    for (let i = 0; i < out.length; i++) out[i] /= mag;
+    embCache.set(packed, out);
+    return out;
+  } catch { return null; }
+}
+
+// Letterbox crop of full body so MobileNet keeps proportions intact
+function drawFullBodyCrop(bbox, targetCtx, sizeW, sizeH) {
+  const [x, y, w, h] = bbox;
+  targetCtx.fillStyle = '#808080';
+  targetCtx.fillRect(0, 0, sizeW, sizeH);
+  const scale = Math.min(sizeW / Math.max(1, w), sizeH / Math.max(1, h));
+  const dw = w * scale, dh = h * scale;
+  targetCtx.drawImage(cam, x, y, w, h, (sizeW - dw) / 2, (sizeH - dh) / 2, dw, dh);
+}
+
+async function computeEmbedding(bbox) {
+  if (!reidModel || !cam.videoWidth) return null;
+  drawFullBodyCrop(bbox, cropCtx, 160, 160);
+  let t = null;
+  try {
+    t = reidModel.infer(cropCv, true);
+    const raw = await t.data();
+    const out = new Float32Array(raw.length);
+    let norm = 0;
+    for (let i = 0; i < raw.length; i++) norm += raw[i] * raw[i];
+    norm = Math.sqrt(norm) || 1;
+    for (let i = 0; i < raw.length; i++) out[i] = raw[i] / norm;
+    return out;
+  } catch (e) {
+    console.warn('Re-ID infer failed', e);
+    return null;
+  } finally {
+    if (t) t.dispose();
+  }
+}
+
+function scoreMatch(app, liveEmb, profile, parts) {
+  if (!profile || !profile.regions) return 0;
+  // Weighted multi-region histogram similarity (higher weight on torso + legs)
+  const baseW = {
+    head: parts.head ? 0.20 : 0.08,
+    upper: 0.45,
+    lower: parts.legs ? 0.35 : 0.14
+  };
+  let sumW = 0, sumS = 0;
+  for (const k of ['head', 'upper', 'lower']) {
+    if (app.regions[k] && profile.regions[k]) {
+      sumS += baseW[k] * cosineArr(app.regions[k], profile.regions[k]);
+      sumW += baseW[k];
+    }
+  }
+  const simApp = sumW > 0 ? sumS / sumW : 0;
+
+  // Mild body proportion tie-breaker
+  let simRatio = simApp;
+  if (app.ratios && profile.ratios) {
+    let rs = 0, rn = 0;
+    for (let i = 0; i < 3; i++) {
+      if (app.ratios[i] > 0 && profile.ratios[i] > 0) {
+        const diff = Math.abs(app.ratios[i] - profile.ratios[i]);
+        rs += clamp(1 - diff / 0.9, 0, 1);
+        rn++;
+      }
+    }
+    if (rn > 0) simRatio = rs / rn;
+  }
+
+  // Neural MobileNet full-body Re-ID embedding similarity
+  const profEmb = profile.emb ? unpackEmbedding(profile.emb) : null;
+  if (liveEmb && profEmb && liveEmb.length === profEmb.length) {
+    const rawCos = cosineArr(liveEmb, profEmb);
+    // Remap typical MobileNetV2 full-body cosine range (0.28..0.82) to 0..1
+    const simEmb = clamp((rawCos - 0.28) / 0.54, 0, 1);
+    return clamp(0.55 * simEmb + 0.40 * simApp + 0.05 * simRatio, 0, 1);
+  }
+  return clamp(0.90 * simApp + 0.10 * simRatio, 0, 1);
+}
+
+/* =========================
+   MULTI-PERSON TRACKING & RE-ID LOOP
+========================= */
+function iou(a, b) {
+  const x0 = Math.max(a[0], b[0]), y0 = Math.max(a[1], b[1]);
+  const x1 = Math.min(a[0] + a[2], b[0] + b[2]), y1 = Math.min(a[1] + a[3], b[1] + b[3]);
+  const inter = Math.max(0, x1 - x0) * Math.max(0, y1 - y0);
+  const union = a[2] * a[3] + b[2] * b[3] - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function getOrAssignTrack(p, now) {
+  // Prefer MoveNet persistent tracker ID when present
+  let tid = p.rawId != null ? 'm' + p.rawId : null;
+  if (tid && tracks.has(tid)) return tid;
+  if (!tid) {
+    let bestId = null, bestScore = 0.25;
+    for (const [id, tr] of tracks) {
+      if (now - tr.lastSeen > 800) continue;
+      const ov = iou(p.bbox, tr.bbox);
+      if (ov > bestScore) { bestScore = ov; bestId = id; }
+    }
+    tid = bestId || ('l' + (nextLocalTrackId++));
+  }
+  if (!tracks.has(tid)) {
+    tracks.set(tid, { bbox: p.bbox, lastSeen: now, emb: null, embAt: 0, ema: {}, assignedId: null, conf: 0 });
+  }
+  return tid;
+}
+
+async function detectPeople() {
+  const vw = cam.videoWidth, vh = cam.videoHeight;
+  if (!vw || !vh) return [];
+  if (!usingPose && cocoModel) {
+    const preds = await cocoModel.detect(cam, 5, 0.42);
+    return preds.filter(p => p.class === 'person').map(p => ({
+      bbox: clampRect(p.bbox[0], p.bbox[1], p.bbox[2], p.bbox[3], vw, vh),
+      k: null,
+      rawId: null
+    }));
+  }
+  if (!poseModel) return [];
+  const poses = await poseModel.estimatePoses(cam);
+  const out = [];
+  for (const pose of poses) {
+    const k = pose.keypoints;
+    const ok = k.filter(q => q.score >= CONFIG.minKpScore);
+    if (ok.length < 4) continue;
+    const xs = ok.map(q => q.x), ys = ok.map(q => q.y);
+    const minX = Math.min(...xs), maxX = Math.max(...xs);
+    const minY = Math.min(...ys), maxY = Math.max(...ys);
+    const w = Math.max(20, maxX - minX), h = Math.max(30, maxY - minY);
+    out.push({
+      k,
+      rawId: pose.id,
+      bbox: clampRect(minX - w * 0.14, minY - h * 0.12, w * 1.28, h * 1.18, vw, vh)
+    });
+  }
+  return out;
+}
+
+function getCandidatePlayers() {
+  if (mode === 'match') {
+    return players.filter(q => q.id !== (peer && peer.id) && q.hp > 0 && q.profile);
+  }
+  if (mode === 'practice' && practiceKind === 'profile' && myProfile) {
+    return [{ id: 'self', name: $('name').value.trim() || 'You', hp: CONFIG.hp, badgeCol: BADGE_COLS[0], profile: myProfile }];
+  }
+  if (players.length > 0 && mode !== 'practice') {
+    return players.filter(q => q.profile);
+  }
+  return [];
+}
+
+async function detectLoop() {
+  const now = Date.now();
+  const active = mode === 'scan' || mode === 'match' || mode === 'practice';
+  if (active && cam.videoWidth > 0 && stream && stream.active) {
+    const t0 = performance.now();
+    try {
+      const raw = await detectPeople();
+      const candidates = getCandidatePlayers();
+      const enriched = raw.map(p => ({
+        ...p,
+        parts: getBodyParts(p),
+        app: extractAppearance(p),
+        tid: getOrAssignTrack(p, now),
+        rawBest: 0
+      }));
+
+      // Run MobileNet embedding on at most 1 track per tick (keeps FPS smooth on mobile)
+      if (reidReady && candidates.length > 0 && enriched.length > 0 && mode !== 'scan') {
+        let pick = null, oldest = Infinity;
+        for (const p of enriched) {
+          const tr = tracks.get(p.tid);
+          const age = now - (tr.embAt || 0);
+          if ((!tr.emb || age > CONFIG.embRefreshMs) && tr.embAt < oldest) {
+            oldest = tr.embAt;
+            pick = p;
+          }
+        }
+        if (pick) {
+          const tr = tracks.get(pick.tid);
+          const emb = await computeEmbedding(pick.bbox);
+          if (emb) { tr.emb = emb; tr.embAt = Date.now(); }
+        }
+      }
+
+      bestMatchSeen = 0;
+      if (mode === 'practice' && practiceKind === 'any') {
+        // Assign every detected person as a shootable practice target
+        for (const p of enriched) {
+          const tr = tracks.get(p.tid);
+          tr.bbox = p.bbox;
+          tr.lastSeen = now;
+          if (!pracTargetHp.has(p.tid)) pracTargetHp.set(p.tid, CONFIG.hp);
+          p.playerId = 'prac:' + p.tid;
+          p.conf = 1;
+          p.rawBest = 1;
+        }
+      } else {
+        // Compute smoothed similarity scores per track
+        const pairs = [];
+        for (const p of enriched) {
+          const tr = tracks.get(p.tid);
+          tr.bbox = p.bbox;
+          tr.lastSeen = now;
+          for (const c of candidates) {
+            const rawScore = scoreMatch(p.app, tr.emb, c.profile, p.parts);
+            const prev = tr.ema[c.id];
+            const smoothed = prev == null ? rawScore : (0.62 * prev + 0.38 * rawScore);
+            tr.ema[c.id] = smoothed;
+            if (smoothed > p.rawBest) p.rawBest = smoothed;
+            if (smoothed > bestMatchSeen) bestMatchSeen = smoothed;
+            const bonus = tr.assignedId === c.id ? CONFIG.hysteresisBonus : 0;
+            pairs.push({ p, c, score: smoothed, rank: smoothed + bonus });
+          }
+        }
+
+        // One-to-one greedy assignment so two people aren't given the same player ID
+        pairs.sort((a, b) => b.rank - a.rank);
+        const usedTrack = new Set(), usedPlayer = new Set();
+        for (const pr of pairs) {
+          if (usedTrack.has(pr.p.tid) || usedPlayer.has(pr.c.id)) continue;
+          if (pr.score >= CONFIG.minMatchScore || (tracks.get(pr.p.tid).assignedId === pr.c.id && pr.score >= Math.max(0.25, CONFIG.minMatchScore - 0.1))) {
+            usedTrack.add(pr.p.tid);
+            usedPlayer.add(pr.c.id);
+            pr.p.playerId = pr.c.id;
+            pr.p.conf = pr.score;
+            const tr = tracks.get(pr.p.tid);
+            tr.assignedId = pr.c.id;
+            tr.conf = pr.score;
+            if (mode === 'practice' && !pracTargetHp.has(pr.p.tid)) {
+              pracTargetHp.set(pr.p.tid, CONFIG.hp);
+            }
+          }
+        }
+        for (const p of enriched) {
+          if (!usedTrack.has(p.tid)) {
+            tracks.get(p.tid).assignedId = null;
+            p.playerId = null;
+            p.conf = 0;
+          }
+        }
+      }
+
+      // Prune stale tracks
+      for (const [id, tr] of tracks) {
+        if (now - tr.lastSeen > CONFIG.trackTtlMs) {
+          tracks.delete(id);
+          pracTargetHp.delete(id);
+        }
+      }
+
+      const elapsed = performance.now() - t0;
+      detMs = detMs ? detMs * 0.75 + elapsed * 0.25 : elapsed;
+      const tickNow = performance.now();
+      if (lastDetTick) {
+        const inst = 1000 / Math.max(1, tickNow - lastDetTick);
+        detFps = detFps ? detFps * 0.8 + inst * 0.2 : inst;
+      }
+      lastDetTick = tickNow;
+      if (mode === 'practice' || mode === 'match') {
+        const tEl = $('telemetry');
+        if (!tEl.classList.contains('hide')) {
+          const scorePart = (mode === 'practice' && practiceKind === 'any')
+            ? `${enriched.length} target${enriched.length === 1 ? '' : 's'}`
+            : `best ${Math.round(bestMatchSeen * 100)}% / thr ${Math.round(CONFIG.minMatchScore * 100)}%`;
+          tEl.textContent = `${detFps.toFixed(0)} FPS • ${detMs.toFixed(0)}ms • ${scorePart}`;
+        }
+      }
+
+      seen = enriched;
+      seenAt = Date.now();
+      if (mode === 'scan') updateScanUI();
+    } catch (e) {
+      console.warn('detect error', e);
+    }
+  }
+  setTimeout(detectLoop, mode === 'scan' ? 40 : 32);
+}
+
+/* =========================
+   FULL-BODY ENROLLMENT / SCAN
+========================= */
+function findBestScanSubject() {
+  if (!seen.length) return null;
+  // Pick largest/most complete person near the center
+  return [...seen].sort((a, b) => {
+    const scoreA = a.parts.count * 1e5 + a.bbox[2] * a.bbox[3];
+    const scoreB = b.parts.count * 1e5 + b.bbox[2] * b.bbox[3];
+    return scoreB - scoreA;
+  })[0];
+}
+
+function updateScanUI() {
+  const s = findBestScanSubject();
+  const has = s && s.parts;
+  $('chHead').classList.toggle('on', Boolean(has && has.head));
+  $('chTorso').classList.toggle('on', Boolean(has && has.torso));
+  $('chArms').classList.toggle('on', Boolean(has && has.arms));
+  $('chLegs').classList.toggle('on', Boolean(has && has.legs));
+  $('chEmb').classList.toggle('on', reidReady);
+
+  if (capturing) return;
+  if (!s) {
+    $('scanHint').textContent = 'No person detected — step into view in good lighting.';
+  } else if (!s.parts.head) {
+    $('scanHint').textContent = 'Show your head and face inside the top of the frame.';
+  } else if (!s.parts.torso) {
+    $('scanHint').textContent = 'Step back so your shoulders and hips are visible.';
+  } else if (!s.parts.legs) {
+    $('scanHint').textContent = 'Step back further so your legs are visible for full-body scan.';
+  } else {
+    $('scanHint').textContent = 'Full body locked! Tap Auto Scan (3s) or Capture Now.';
+  }
+}
+
+async function openScanner() {
+  ensureAudio();
+  $('lobby').classList.add('hide');
+  $('scanner').classList.remove('hide');
+  mode = 'scan';
+  try {
+    await startCamera(facing);
+    await ensureModels();
+    say('');
+  } catch (e) {
+    closeScanner();
+    say('Camera or AI failed: ' + e.message + '. Open over HTTPS and allow camera.');
+  }
+}
+
+function closeScanner() {
+  clearInterval(scanTimer);
+  scanTimer = null;
+  capturing = false;
+  $('scanCount').classList.add('hide');
+  $('scanProgress').style.width = '0%';
+  $('scanner').classList.add('hide');
+  $('lobby').classList.remove('hide');
+  mode = 'lobby';
+}
+
+function startAutoScan() {
+  if (capturing) return;
+  ensureAudio();
+  clearInterval(scanTimer);
+  scanCountdown = 3;
+  $('scanCount').textContent = scanCountdown;
+  $('scanCount').classList.remove('hide');
+  $('scanHint').textContent = 'Hold a clear standing pose facing the camera…';
+  beep(520, 0.08);
+  scanTimer = setInterval(() => {
+    scanCountdown--;
+    if (scanCountdown > 0) {
+      $('scanCount').textContent = scanCountdown;
+      beep(520, 0.08);
+    } else {
+      clearInterval(scanTimer);
+      scanTimer = null;
+      $('scanCount').classList.add('hide');
+      captureFullBody();
+    }
+  }, 1000);
+}
+
+async function captureFullBody() {
+  if (capturing) return;
+  capturing = true;
+  $('scanAuto').disabled = $('scanNow').disabled = true;
+  try {
+    const samples = [];
+    for (let i = 0; i < 3; i++) {
+      $('scanHint').textContent = `Scanning full body… (${i + 1}/3)`;
+      $('scanProgress').style.width = `${Math.round(((i + 0.3) / 3) * 100)}%`;
+      const s = findBestScanSubject();
+      if (!s) {
+        await new Promise(r => setTimeout(r, 250));
+        continue;
+      }
+      if (!s.parts.full && usingPose) {
+        $('scanHint').textContent = 'Need head, torso & legs visible — step back and retry.';
+        await new Promise(r => setTimeout(r, 350));
+        continue;
+      }
+      const app = extractAppearance(s);
+      const emb = reidReady ? await computeEmbedding(s.bbox) : null;
+      samples.push({ app, emb, bbox: s.bbox });
+      if (i === 1 || samples.length === 1) {
+        drawFullBodyCrop(s.bbox, thumbCtx, thumbCv.width, thumbCv.height);
+      }
+      $('scanProgress').style.width = `${Math.round(((i + 1) / 3) * 100)}%`;
+      beep(660 + i * 110, 0.07);
+      if (i < 2) await new Promise(r => setTimeout(r, 280));
+    }
+
+    if (!samples.length) {
+      $('scanHint').textContent = 'Full body not clearly detected. Step back into frame and try again.';
+      return;
+    }
+
+    // Average multi-frame region histograms
+    const regions = {}, dom = {};
+    for (const k of ['head', 'upper', 'lower']) {
+      const valid = samples.map(x => x.app.regions[k]).filter(Boolean);
+      if (!valid.length) continue;
+      const avg = new Array(20).fill(0);
+      for (const v of valid) for (let j = 0; j < 20; j++) avg[j] += v[j];
+      regions[k] = avg.map(val => Math.round(val / valid.length));
+      dom[k] = samples.find(x => x.app.dom[k])?.app.dom[k] || '#888888';
+    }
+
+    // Average body proportions
+    const rValid = samples.map(x => x.app.ratios).filter(Boolean);
+    const ratios = rValid.length
+      ? [0,1,2].map(idx => +(rValid.reduce((a, r) => a + r[idx], 0) / rValid.length).toFixed(3))
+      : null;
+
+    // Average & L2-normalize MobileNet embeddings, then pack to ~1.7 KB Int8 Base64
+    const eValid = samples.map(x => x.emb).filter(Boolean);
+    let packedEmb = null;
+    if (eValid.length) {
+      const len = eValid[0].length;
+      const sum = new Float32Array(len);
+      for (const e of eValid) for (let j = 0; j < len; j++) sum[j] += e[j];
+      packedEmb = packEmbedding(sum);
+    }
+
+    const thumb = thumbCv.toDataURL('image/jpeg', 0.55);
+    myProfile = { regions, ratios, emb: packedEmb, dom, thumb, hasEmb: Boolean(packedEmb) };
+    if (typeof saveAccountData === 'function') saveAccountData();
+
+    // Update summary UI
+    $('scanThumb').src = thumb;
+    $('scanState').textContent = packedEmb ? 'Full-body + Re-ID scanned ✓' : 'Full-body profile scanned ✓';
+    $('scanState').classList.add('ok');
+    $('scanSub').textContent = `${samples.length} frames fused • ${packedEmb ? 'MobileNet + 3-zone profile' : '3-zone appearance profile'}`;
+    $('swHead').style.background = dom.head || '#555';
+    $('swUpper').style.background = dom.upper || '#555';
+    $('swLower').style.background = dom.lower || '#555';
+    $('scanSwatches').classList.remove('hide');
+    $('openScan').textContent = 'Rescan Full Body';
+
+    beep(980, 0.14);
+    closeScanner();
+    // Switch back to rear camera automatically for gameplay
+    if (facing === 'user') {
+      startCamera('environment').catch(() => {});
+    }
+    say('Full-body profile ready. Create or join a room.');
+  } finally {
+    capturing = false;
+    $('scanAuto').disabled = $('scanNow').disabled = false;
+  }
+}
+
+/* =========================
+   AIMING & RENDERING
+========================= */
+function playerById(id, tid) {
+  if (!id) return null;
+  if (id.startsWith('prac:')) {
+    const k = id.slice(5);
+    const hp = pracTargetHp.has(k) ? pracTargetHp.get(k) : CONFIG.hp;
+    return { id, name: 'Target ' + k.replace(/\D/g, '').slice(-2), hp, badgeCol: BADGE_COLS[0] };
+  }
+  if (id === 'self') {
+    const hp = mode === 'practice' && tid && pracTargetHp.has(tid) ? pracTargetHp.get(tid) : CONFIG.hp;
+    return { id: 'self', name: $('name').value.trim() || 'You', hp, badgeCol: BADGE_COLS[3] };
+  }
+  return players.find(p => p.id === id) || null;
+}
+
+function aimed() {
+  if (!cam.videoWidth || Date.now() - seenAt > 1200) return null;
+  const cx = cam.videoWidth / 2, cy = cam.videoHeight / 2;
+  const targets = [...seen].filter(p => p.playerId && playerById(p.playerId, p.tid)?.hp > 0)
+    .sort((a, b) => b.bbox[3] - a.bbox[3]);
+  for (const p of targets) {
+    const z = hitZone(p, cx, cy);
+    if (z) return { id: p.playerId, tid: p.tid, z };
+  }
+  return null;
+}
+
+function box(x, y, w, h, c, r = 3) {
+  const m = g.createLinearGradient(x, 0, x + w, 0);
+  m.addColorStop(0, '#0c0e10');
+  m.addColorStop(0.4, c);
+  m.addColorStop(1, '#14171a');
+  g.fillStyle = m;
+  g.beginPath();
+  if (g.roundRect) g.roundRect(x, y, w, h, r);
+  else g.rect(x, y, w, h);
+  g.fill();
+}
+
+function drawGun(w, h) {
+  const s = Math.min(w / 390, h / 720);
+  const t = reloading ? Math.min(1, (Date.now() - reloadAt) / CONFIG.reloadMs) : 0;
+  const dip = Math.sin(t * Math.PI);
+  g.save();
+  g.translate(w * 0.74, h + 10 + rc * 34 * s + dip * 90 * s);
+  g.scale(s, s);
+  g.rotate(-0.42 + rc * 0.09 + dip * 0.5);
+  box(-30, -60, 66, 130, '#3a3f45', 12);
+  box(-34, -190, 68, 140, '#4a5058', 6);
+  if (!(t > 0.2 && t < 0.7)) box(-66, -170, 40, 96, '#343a40', 8);
+  box(18, -112, 34, 76, '#2b2f34', 10);
+  box(-27, -310, 54, 124, '#454b52', 5);
+  for (let y = -296; y < -200; y += 20) box(-17, y, 34, 8, '#15181b');
+  box(-9, -372, 18, 66, '#6b737c');
+  box(-15, -396, 30, 28, '#2f343a');
+  box(-13, -238, 26, 16, '#22262a');
+  box(-19, -176, 38, 54, '#1d2024', 14);
+  g.fillStyle = '#ff3b30';
+  g.fillRect(-2, -152, 4, 4);
+  box(14, -100, 56, 52, '#6e5540', 18);
+  box(-46, -274, 40, 54, '#6e5540', 16);
+  box(40, -70, 64, 170, '#18181d', 20);
+  box(-92, -250, 54, 330, '#18181d', 22);
+  if (Date.now() < flash) {
+    g.translate(0, -408);
+    g.globalCompositeOperation = 'lighter';
+    g.fillStyle = '#ff173a';
+    g.beginPath();
+    for (let i = 0; i < 14; i++) {
+      const a = (i / 14) * Math.PI * 2;
+      const rad = i % 2 ? 16 : 38 + Math.random() * 30;
+      g.lineTo(Math.cos(a) * rad, Math.sin(a) * rad);
+    }
+    g.fill();
+    g.fillStyle = '#ffffff';
+    g.beginPath();
+    g.arc(0, 0, 16, 0, Math.PI * 2);
+    g.fill();
+  }
+  g.restore();
+}
+
+function drawSkeleton(p, ox, oy, s, vw, mirrored, color, alpha = 1) {
+  const tx = x => ox + (mirrored ? vw - x : x) * s;
+  const ty = y => oy + y * s;
+  g.save();
+  g.globalAlpha = alpha;
+  if (p.k) {
+    // Subtle capsule glow
+    g.strokeStyle = color;
+    g.lineCap = 'round';
+    g.globalAlpha = alpha * 0.25;
+    g.lineWidth = 10;
+    for (const [a, b] of BONES) {
+      if (kpOk(p.k, a) && kpOk(p.k, b)) {
+        g.beginPath();
+        g.moveTo(tx(p.k[a].x), ty(p.k[a].y));
+        g.lineTo(tx(p.k[b].x), ty(p.k[b].y));
+        g.stroke();
+      }
+    }
+    // Crisp bones
+    g.globalAlpha = alpha;
+    g.lineWidth = 2.5;
+    for (const [a, b] of BONES) {
+      if (kpOk(p.k, a) && kpOk(p.k, b)) {
+        g.beginPath();
+        g.moveTo(tx(p.k[a].x), ty(p.k[a].y));
+        g.lineTo(tx(p.k[b].x), ty(p.k[b].y));
+        g.stroke();
+      }
+    }
+    // Head circle
+    const hp = KP_HEAD.filter(i => kpOk(p.k, i)).map(i => p.k[i]);
+    if (hp.length) {
+      const hx = hp.reduce((acc, q) => acc + q.x, 0) / hp.length;
+      const hy = hp.reduce((acc, q) => acc + q.y, 0) / hp.length;
+      const hr = bodyScale(p) * 0.42 * s;
+      g.beginPath();
+      g.arc(tx(hx), ty(hy), hr, 0, Math.PI * 2);
+      g.stroke();
+    }
+    // Joint dots
+    g.fillStyle = color;
+    for (let i = 5; i < 17; i++) {
+      if (kpOk(p.k, i)) {
+        g.beginPath();
+        g.arc(tx(p.k[i].x), ty(p.k[i].y), 3.2, 0, Math.PI * 2);
+        g.fill();
+      }
+    }
+  } else {
+    const [bx, by, bw, bh] = p.bbox;
+    const x0 = mirrored ? vw - (bx + bw) : bx;
+    g.strokeStyle = color;
+    g.lineWidth = 2.5;
+    g.strokeRect(ox + x0 * s, oy + by * s, bw * s, bh * s);
+  }
+  g.restore();
+}
+
+function drawBrackets(X, Y, W, H, col) {
+  const L = Math.min(20, W * 0.25, H * 0.16);
+  g.strokeStyle = col;
+  g.lineWidth = 2.5;
+  g.beginPath();
+  g.moveTo(X, Y + L); g.lineTo(X, Y); g.lineTo(X + L, Y);
+  g.moveTo(X + W - L, Y); g.lineTo(X + W, Y); g.lineTo(X + W, Y + L);
+  g.moveTo(X, Y + H - L); g.lineTo(X, Y + H); g.lineTo(X + L, Y + H);
+  g.moveTo(X + W - L, Y + H); g.lineTo(X + W, Y + H); g.lineTo(X + W, Y + H - L);
+  g.stroke();
+}
+
+function drawLoop() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const w = window.innerWidth, h = window.innerHeight;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+  }
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, w, h);
+
+  const vw = cam.videoWidth, vh = cam.videoHeight;
+  const mirrored = facing === 'user';
+  rc *= 0.82;
+  if (mode === 'match' || mode === 'practice') {
+    cam.style.transform = `${mirrored ? 'scaleX(-1) ' : ''}translateY(${rc * 7}px) scale(1.03)`;
+  } else {
+    cam.style.transform = mirrored ? 'scaleX(-1)' : '';
+  }
+
+  if (vw && vh) {
+    const s = Math.max(w / vw, h / vh);
+    const ox = (w - vw * s) / 2, oy = (h - vh * s) / 2;
+    const now = Date.now();
+
+    if (mode === 'scan') {
+      // Full-body guide frame
+      const fw = Math.min(w * 0.68, 280), fh = Math.min(h * 0.66, 500);
+      const fx = (w - fw) / 2, fy = Math.max(82, (h - fh) / 2 - 20);
+      const subj = findBestScanSubject();
+      const ready = Boolean(subj && subj.parts.full);
+      g.save();
+      g.shadowColor = ready ? '#ff173a' : 'rgba(255,255,255,.65)';
+      g.shadowBlur = ready ? 16 : 8;
+      drawBrackets(fx, fy, fw, fh, ready ? '#ff173a' : '#ffffff');
+      g.restore();
+
+      // Subtle silhouette guide
+      g.save();
+      g.strokeStyle = ready ? 'rgba(255,23,58,.6)' : 'rgba(255,255,255,.42)';
+      g.lineWidth = 2;
+      g.setLineDash([6, 6]);
+      g.beginPath();
+      g.arc(w / 2, fy + fh * 0.13, fw * 0.14, 0, Math.PI * 2);
+      g.stroke();
+      g.beginPath();
+      if (g.roundRect) g.roundRect(w / 2 - fw * 0.21, fy + fh * 0.24, fw * 0.42, fh * 0.34, 24);
+      else g.rect(w / 2 - fw * 0.21, fy + fh * 0.24, fw * 0.42, fh * 0.34);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(w / 2 - fw * 0.13, fy + fh * 0.58); g.lineTo(w / 2 - fw * 0.16, fy + fh * 0.94);
+      g.moveTo(w / 2 + fw * 0.13, fy + fh * 0.58); g.lineTo(w / 2 + fw * 0.16, fy + fh * 0.94);
+      g.stroke();
+      g.restore();
+
+      if (subj) {
+        drawSkeleton(subj, ox, oy, s, vw, mirrored, ready ? '#ff173a' : '#ffffff', 0.95);
+      }
+    }
+
+    if ((mode === 'match' || mode === 'practice') && live) {
+      for (const p of seen) {
+        const [bx, by, bw, bh] = p.bbox;
+        const x0 = mirrored ? vw - (bx + bw) : bx;
+        const X = ox + x0 * s, Y = oy + by * s, W = bw * s, H = bh * s;
+        const q = playerById(p.playerId, p.tid);
+        const col = q ? (q.badgeCol || '#ff173a') : (p.rawBest >= CONFIG.minMatchScore - 0.1 ? '#ff8fa3' : '#71717a');
+
+        drawSkeleton(p, ox, oy, s, vw, mirrored, col, q ? 0.96 : 0.5);
+        g.save();
+        if (q) { g.shadowColor = col; g.shadowBlur = 10; }
+        drawBrackets(X, Y, W, H, col);
+        g.restore();
+
+        const labelY = Math.max(Y - 40, mode === 'practice' ? 104 : 68);
+        const thrPct = Math.round(CONFIG.minMatchScore * 100);
+        const label = q ? `${q.name}  ${q.hp} HP` : 'Unrecognized';
+        const sub = (mode === 'practice' && practiceKind === 'any')
+          ? `Full-body ${p.parts.full ? 'locked' : 'partial'}`
+          : q ? `Re-ID ${Math.round((p.conf || 0) * 100)}% (thr ${thrPct}%)`
+              : `Best ${Math.round((p.rawBest || 0) * 100)}% < ${thrPct}%`;
+        const boxW = Math.max(142, Math.min(196, W));
+
+        g.fillStyle = 'rgba(5,5,8,.88)';
+        g.fillRect(X, labelY, boxW, 36);
+        g.fillStyle = col;
+        g.fillRect(X, labelY, 3, 36);
+        g.fillStyle = '#fff';
+        g.font = 'bold 13px sans-serif';
+        g.fillText(label, X + 8, labelY + 15);
+        g.fillStyle = '#d4d4d8';
+        g.font = '10px sans-serif';
+        g.fillText(sub, X + 8, labelY + 27);
+        if (q) {
+          g.fillStyle = 'rgba(255,255,255,.16)';
+          g.fillRect(X + 8, labelY + 30, boxW - 14, 3);
+          g.fillStyle = col;
+          g.fillRect(X + 8, labelY + 30, (boxW - 14) * clamp(q.hp / CONFIG.hp, 0, 1), 3);
+        }
+      }
+
+      // Crosshair with hit-zone feedback
+      const target = aimed();
+      const gap = 12 + rc * 26;
+      g.save();
+      g.strokeStyle = target ? '#ff173a' : '#ffffff';
+      g.shadowColor = target ? '#ff173a' : '#ffffff';
+      g.shadowBlur = target ? 14 : 8;
+      g.lineWidth = target ? 2.8 : 2;
+      g.beginPath();
+      for (const [a, b] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+        g.moveTo(w / 2 + a * gap, h / 2 + b * gap);
+        g.lineTo(w / 2 + a * (gap + 14), h / 2 + b * (gap + 14));
+      }
+      g.stroke();
+      g.restore();
+      if (target) {
+        g.fillStyle = target.z === 'head' ? '#ffffff' : '#ff3b5c';
+        g.font = 'bold 11px sans-serif';
+        g.textAlign = 'center';
+        g.fillText(target.z.toUpperCase(), w / 2, h / 2 - gap - 18);
+        g.textAlign = 'left';
+      }
+
+      // Hitmarker
+      if (now - hitAt < 260) {
+        g.save();
+        g.strokeStyle = '#ff173a';
+        g.shadowColor = '#ffffff';
+        g.shadowBlur = 12;
+        g.lineWidth = 4;
+        g.beginPath();
+        for (const a of [-1, 1]) for (const b of [-1, 1]) {
+          g.moveTo(w / 2 + a * 8, h / 2 + b * 8);
+          g.lineTo(w / 2 + a * 22, h / 2 + b * 22);
+        }
+        g.stroke();
+        g.fillStyle = '#ffffff';
+        g.font = 'bold 14px sans-serif';
+        g.fillText(zoneText, w / 2 + 24, h / 2 - 22);
+        g.restore();
+      }
+
+      drawGun(w, h);
+
+      // Damage vignette
+      if (now - hurtAt < 420) {
+        const m = g.createRadialGradient(w / 2, h / 2, w / 4, w / 2, h / 2, h / 1.5);
+        m.addColorStop(0, 'rgba(255,23,58,0)');
+        m.addColorStop(1, 'rgba(255,23,58,.78)');
+        g.fillStyle = m;
+        g.fillRect(0, 0, w, h);
+      }
+
+      // Ammo counter
+      g.fillStyle = '#fff';
+      g.font = 'bold 22px "Chakra Petch", sans-serif';
+      g.textAlign = 'center';
+      g.shadowColor = reloading ? '#ff173a' : 'rgba(255,255,255,.75)';
+      g.shadowBlur = 12;
+      g.fillText(reloading ? 'RELOADING…' : `${ammo} / ${CONFIG.mag}`, w / 2, h - 42);
+      g.shadowBlur = 0;
+      g.textAlign = 'left';
+    }
+  }
+  requestAnimationFrame(drawLoop);
+}
+
+/* =========================
+   GAMEPLAY, HUD & MULTIPLAYER
+========================= */
+const clearTimers = () => { timers.forEach(clearTimeout); timers = []; };
+const later = (f, t) => timers.push(setTimeout(f, t));
+const stopFire = () => { clearInterval(held); held = null; };
+const toAll = m => Object.values(conns).forEach(c => c.open && c.send(m));
+
+function assignBadgeCols() {
+  players.forEach((p, i) => {
+    p.badgeCol = BADGE_COLS[i % BADGE_COLS.length];
+  });
+}
+
+function renderRoster() {
+  const box = $('roster');
+  box.innerHTML = '';
+  for (const p of players) {
+    const row = document.createElement('div');
+    row.className = 'playerItem';
+    const dot = document.createElement('span');
+    dot.className = 'playerDot';
+    dot.style.background = p.badgeCol || BADGE_COLS[0];
+    const thumb = document.createElement('img');
+    thumb.className = 'playerThumb';
+    if (p.profile && p.profile.thumb) thumb.src = p.profile.thumb;
+    const info = document.createElement('div');
+    info.className = 'playerInfo';
+    const nm = document.createElement('span');
+    nm.textContent = p.name + (peer && p.id === peer.id ? ' (you)' : '');
+    const sm = document.createElement('small');
+    sm.textContent = p.profile?.hasEmb ? 'Full-body + MobileNet Re-ID' : '3-zone full-body profile';
+    info.append(nm, sm);
+    row.append(dot, thumb, info);
+    box.append(row);
+  }
+  $('startMatch').classList.toggle('hide', !isHost);
+  $('startMatch').disabled = players.length < 2;
+}
+
+function hud() {
+  const m = mine();
+  if (!m) return;
+  if (playing && m.hp < shownHp) {
+    hurtAt = Date.now();
+    navigator.vibrate && navigator.vibrate(140);
+    if (m.hp <= 0) {
+      live = false;
+      stopFire();
+      clearTimers();
+      $('msg').textContent = 'You are out';
+    }
+  }
+  shownHp = m.hp;
+  $('me').textContent = `${m.name}  ${m.hp} HP`;
+  $('myhp').style.width = `${100 * m.hp / CONFIG.hp}%`;
+  $('myhp').style.background = m.badgeCol || BADGE_COLS[0];
+  $('left').textContent = `${players.filter(p => p.hp > 0).length} left`;
+  document.querySelectorAll('#foes div').forEach(e => {
+    const q = players.find(p => p.id === e.dataset.id);
+    if (!q) e.remove();
+    else {
+      e.style.borderColor = q.badgeCol || BADGE_COLS[0];
+      e.lastChild.textContent = `${q.name} ${q.hp > 0 ? q.hp : 'OUT'}`;
+    }
+  });
+}
+
+function startMatch() {
+  clearTimers();
+  stopFire();
+  tracks.clear();
+  mode = 'match';
+  ammo = CONFIG.mag;
+  reloading = false;
+  live = false;
+  playing = true;
+  shownHp = CONFIG.hp;
+  $('lobby').classList.add('hide');
+  $('hud').classList.remove('hide');
+  $('btns').classList.remove('hide');
+  $('practiceBar').classList.add('hide');
+  $('tunePanel').classList.add('hide');
+  $('telemetry').classList.remove('hide');
+  $('againOverlay').classList.add('hide');
+  startCamera('environment').catch(() => {});
+  hud();
+  ['3', '2', '1', 'FIGHT!'].forEach((t, i) => later(() => {
+    $('msg').textContent = t;
+    beep(i < 3 ? 440 : 880, 0.1);
+  }, i * 950));
+  later(() => {
+    $('msg').textContent = '';
+    const m = mine();
+    live = Boolean(m && m.hp > 0);
+  }, 3600);
+}
+
+function endMatch(winner) {
+  live = playing = false;
+  stopFire();
+  clearTimers();
+  const w = players.find(p => p.id === winner);
+  $('msg').textContent = winner === (peer && peer.id) ? 'You win!' : `${w ? w.name : 'Nobody'} wins`;
+  if (isHost) $('againOverlay').classList.remove('hide');
+}
+
+function reload() {
+  if (!live || reloading || ammo === CONFIG.mag) return;
+  reloading = true;
+  reloadAt = Date.now();
+  [0, 0.9, 1.8].forEach(t => noise(0.07, 3500, 0.48, t));
+  later(() => {
+    ammo = CONFIG.mag;
+    reloading = false;
+  }, CONFIG.reloadMs);
+}
+
+function fire() {
+  if (!live || reloading || Date.now() - lastShot < CONFIG.fireGapMs - 10) return;
+  if (!ammo) return reload();
+  lastShot = Date.now();
+  ammo--;
+  flash = lastShot + 65;
+  rc = Math.min(1.4, rc + 0.78);
+  sfxShot();
+  navigator.vibrate && navigator.vibrate(25);
+  const t = aimed();
+  if (t) {
+    hitAt = lastShot;
+    zoneText = t.z === 'head' ? 'HEADSHOT' : t.z.toUpperCase();
+    if (mode === 'practice') {
+      const dmg = CONFIG.damage[t.z] || CONFIG.damage.body;
+      const key = t.id.startsWith('prac:') ? t.id.slice(5) : (t.tid || 'self');
+      const cur = pracTargetHp.has(key) ? pracTargetHp.get(key) : CONFIG.hp;
+      const next = Math.max(0, cur - dmg);
+      pracStats.hits++;
+      if (t.z === 'head') pracStats.heads++;
+      if (next === 0) {
+        pracStats.kos++;
+        pracTargetHp.set(key, 0);
+        beep(980, 0.12);
+        $('msg').textContent = 'Target KO! Respawning…';
+        later(() => {
+          pracTargetHp.set(key, CONFIG.hp);
+          if (mode === 'practice') $('msg').textContent = '';
+        }, 900);
+      } else {
+        pracTargetHp.set(key, next);
+      }
+      updatePracticeHud();
+    } else {
+      if (isHost) hostApplyHit(peer.id, t.id, t.z);
+      else conns.host && conns.host.open && conns.host.send({ t: 'hit', id: t.id, z: t.z });
+    }
+  }
+  if (!ammo) reload();
+}
+
+// Host-authoritative state
+const lastHitByPeer = new Map();
+function hostBroadcast(includeProfiles = false) {
+  assignBadgeCols();
+  const next = players.map(p => ({ ...p }));
+  players = next;
+  if (includeProfiles) {
+    toAll({ t: 'roster', players: next });
+  } else {
+    toAll({
+      t: 'state',
+      players: next.map(({ id, name: nm, hp, badgeCol }) => ({ id, name: nm, hp, badgeCol }))
+    });
+  }
+  if (!playing) renderRoster();
+  hud();
+}
+function hostCheckEnd() {
+  const alive = players.filter(p => p.hp > 0);
+  if (playing && alive.length < 2) {
+    const w = alive[0] && alive[0].id;
+    toAll({ t: 'end', w });
+    endMatch(w);
+  }
+}
+function hostApplyHit(shooterId, targetId, z) {
+  if (!playing || shooterId === targetId) return;
+  const now = Date.now();
+  if (now - (lastHitByPeer.get(shooterId) || 0) < CONFIG.fireGapMs - 30) return;
+  const shooter = players.find(p => p.id === shooterId);
+  const target = players.find(p => p.id === targetId);
+  if (!shooter || shooter.hp <= 0 || !target || target.hp <= 0) return;
+  lastHitByPeer.set(shooterId, now);
+  const dmg = CONFIG.damage[z] || CONFIG.damage.body;
+  players = players.map(p => p === target ? { ...p, hp: Math.max(0, p.hp - dmg) } : p);
+  hostBroadcast(false);
+  hostCheckEnd();
+}
+function hostBegin() {
+  if (players.length < 2) return say('Need at least 2 players to start.');
+  players = players.map(p => ({ ...p, hp: CONFIG.hp }));
+  hostBroadcast(true);
+  toAll({ t: 'start' });
+  startMatch();
+}
+
+function validProfile(p) {
+  return p && typeof p === 'object' && p.regions && typeof p.regions === 'object';
+}
+
+function hostWire(c) {
+  c.on('data', m => {
+    if (!m || typeof m !== 'object') return;
+    if (m.t === 'hello') {
+      const why = playing ? 'A match is already running.'
+        : players.length >= CONFIG.maxPlayers ? 'The room is full.'
+        : !validProfile(m.profile) ? 'Please complete your full-body scan first.'
+        : '';
+      if (why) return c.send({ t: 'no', why });
+      conns[c.peer] = c;
+      const safeName = String(m.name || 'Player').trim().slice(0, 12) || 'Player';
+      players = [...players, { id: c.peer, name: safeName, hp: CONFIG.hp, profile: m.profile }];
+      hostBroadcast(true);
+    }
+    if (m.t === 'hit' && conns[c.peer]) {
+      hostApplyHit(c.peer, m.id, m.z);
+    }
+  });
+  c.on('close', () => {
+    if (!conns[c.peer]) return;
+    delete conns[c.peer];
+    dropFoe(c.peer);
+    players = playing
+      ? players.map(p => p.id === c.peer ? { ...p, hp: 0 } : p)
+      : players.filter(p => p.id !== c.peer);
+    hostBroadcast(true);
+    hostCheckEnd();
+  });
+}
+
+function applyRoster(list) {
+  players = list;
+  const m = mine();
+  if (!m) return;
+  players.slice(0, players.indexOf(m)).forEach(q => {
+    if (!called.has(q.id) && stream) {
+      called.add(q.id);
+      const call = peer.call(q.id, stream);
+      if (call) showFoeCall(call);
+    }
+  });
+  if (!playing) renderRoster();
+  hud();
+}
+
+function applyHpState(list) {
+  const byId = new Map(list.map(q => [q.id, q]));
+  players = players.map(p => {
+    const u = byId.get(p.id);
+    return u ? { ...p, name: u.name, hp: u.hp, badgeCol: u.badgeCol || p.badgeCol } : p;
+  });
+  hud();
+}
+
+function dropFoe(id) {
+  document.querySelectorAll('#foes div').forEach(e => e.dataset.id === id && e.remove());
+}
+
+function showFoeCall(call) {
+  call.on('stream', remoteStream => {
+    dropFoe(call.peer);
+    const d = document.createElement('div');
+    const el = document.createElement('video');
+    d.dataset.id = call.peer;
+    el.muted = el.autoplay = el.playsInline = true;
+    el.srcObject = remoteStream;
+    d.append(el, document.createElement('span'));
+    $('foes').append(d);
+    el.play().catch(() => {});
+    hud();
+  });
+  call.on('close', () => dropFoe(call.peer));
+}
+
+function resetRoom(msg) {
+  stopFire();
+  clearTimers();
+  live = playing = false;
+  mode = 'lobby';
+  players = [];
+  called.clear();
+  tracks.clear();
+  Object.keys(conns).forEach(k => { try { conns[k].close(); } catch {} delete conns[k]; });
+  $('foes').innerHTML = '';
+  if (peer) { try { peer.destroy(); } catch {} peer = null; }
+  $('host').disabled = $('join').disabled = false;
+  $('connectSection').classList.remove('hide');
+  $('roomSection').classList.add('hide');
+  $('hud').classList.add('hide');
+  $('btns').classList.add('hide');
+  $('practiceBar').classList.add('hide');
+  $('telemetry').classList.add('hide');
+  $('tunePanel').classList.add('hide');
+  $('againOverlay').classList.add('hide');
+  $('lobby').classList.remove('hide');
+  $('msg').textContent = '';
+  if (msg) say(msg);
+}
+
+async function connectRoom(asHost) {
+  ensureAudio();
+  if (!myProfile) {
+    say('Scan your full body first before creating or joining a room.');
+    return;
+  }
+  name = $('name').value.trim() || 'Player';
+  isHost = asHost;
+  code = asHost
+    ? Math.random().toString(36).slice(2, 6).toUpperCase().padEnd(4, 'X')
+    : $('code').value.trim().toUpperCase();
+  if (!asHost && code.length !== 4) return say('Enter the 4-character room code.');
+
+  $('host').disabled = $('join').disabled = true;
+  try {
+    await startCamera('environment');
+    await ensureModels();
+    say('Connecting…');
+    peer = asHost ? new Peer('lsar-' + code) : new Peer();
+    peer.on('error', e => {
+      const fatal = ['peer-unavailable', 'unavailable-id', 'browser-incompatible', 'invalid-id', 'server-error', 'socket-error'];
+      if (fatal.includes(e.type) || !playing) {
+        resetRoom(`Could not connect (${e.type}). Check the room code and network, then try again.`);
+      } else {
+        console.warn('Transient peer error:', e.type);
+      }
+    });
+    peer.on('call', call => {
+      if (stream) call.answer(stream);
+      showFoeCall(call);
+    });
+    peer.on('open', id => {
+      $('connectSection').classList.add('hide');
+      $('roomSection').classList.remove('hide');
+      $('roomCodeText').textContent = code;
+      if (asHost) {
+        players = [{ id, name, hp: CONFIG.hp, profile: myProfile }];
+        hostBroadcast(true);
+        say(`Room ${code} created. Share this code with friends.`);
+        return;
+      }
+      const c = conns.host = peer.connect('lsar-' + code);
+      c.on('open', () => {
+        say(`Joined room ${code}. Waiting for host…`);
+        c.send({ t: 'hello', name, profile: myProfile });
+      });
+      c.on('data', m => {
+        if (!m || typeof m !== 'object') return;
+        if (m.t === 'roster') applyRoster(m.players);
+        if (m.t === 'state') applyHpState(m.players);
+        if (m.t === 'start') startMatch();
+        if (m.t === 'end') endMatch(m.w);
+        if (m.t === 'no') resetRoom(m.why);
+      });
+      c.on('close', () => {
+        if (playing) {
+          live = playing = false;
+          stopFire();
+          clearTimers();
+          $('msg').textContent = 'Host left the room.';
+        } else {
+          resetRoom('Host closed the room.');
+        }
+      });
+    });
+    if (asHost) peer.on('connection', hostWire);
+  } catch (e) {
+    resetRoom('Camera or AI failed: ' + e.message + '. Open over HTTPS and allow camera.');
+  }
+}
+
+/* =========================
+   SOLO PRACTICE & THRESHOLD TUNING
+========================= */
+function updatePracticeHud() {
+  $('me').textContent = `PRACTICE • ${pracStats.kos} KO`;
+  $('myhp').style.width = '100%';
+  $('myhp').style.background = BADGE_COLS[3];
+  $('left').textContent = `${pracStats.hits} hit • ${pracStats.heads} HS`;
+}
+
+function setPracticeKind(kind) {
+  if (kind === 'profile' && !myProfile) {
+    $('msg').textContent = 'Scan your body first';
+    later(() => { if (mode === 'practice') $('msg').textContent = ''; }, 1500);
+    return;
+  }
+  practiceKind = kind;
+  tracks.clear();
+  pracTargetHp.clear();
+  $('pracAny').classList.toggle('active', kind === 'any');
+  $('pracProf').classList.toggle('active', kind === 'profile');
+}
+
+async function openPractice() {
+  ensureAudio();
+  clearTimers();
+  stopFire();
+  tracks.clear();
+  pracTargetHp.clear();
+  pracStats = { hits: 0, heads: 0, kos: 0 };
+  mode = 'practice';
+  ammo = CONFIG.mag;
+  reloading = false;
+  live = true;
+  playing = false;
+  $('lobby').classList.add('hide');
+  $('hud').classList.remove('hide');
+  $('btns').classList.remove('hide');
+  $('practiceBar').classList.remove('hide');
+  $('telemetry').classList.remove('hide');
+  $('againOverlay').classList.add('hide');
+  setPracticeKind(myProfile ? 'profile' : 'any');
+  updatePracticeHud();
+  try {
+    await startCamera(facing);
+    await ensureModels();
+    $('msg').textContent = '';
+  } catch (e) {
+    closePractice();
+    say('Camera or AI failed: ' + e.message + '. Open over HTTPS and allow camera.');
+  }
+}
+
+function closePractice() {
+  stopFire();
+  clearTimers();
+  live = false;
+  mode = 'lobby';
+  $('practiceBar').classList.add('hide');
+  $('telemetry').classList.add('hide');
+  $('tunePanel').classList.add('hide');
+  $('hud').classList.add('hide');
+  $('btns').classList.add('hide');
+  $('lobby').classList.remove('hide');
+  $('msg').textContent = '';
+}
+
+function setThreshold(pct) {
+  const clamped = clamp(Math.round(pct), 32, 78);
+  CONFIG.minMatchScore = clamped / 100;
+  $('tuneSlider').value = String(clamped);
+  $('tuneVal').textContent = clamped + '%';
+  try { localStorage.setItem('lsar_match_thresh', String(CONFIG.minMatchScore)); } catch {}
+  if (typeof saveAccountData === 'function') saveAccountData();
+}
+
+/* =========================
+   LOCAL AUTH & ACCOUNTS
+========================= */
+const AUTH_USERS_KEY = 'lsar_accounts_v1';
+const AUTH_SESSION_KEY = 'lsar_session_v1';
+const DEFAULT_THUMB = $('scanThumb').getAttribute('src');
+let authMode = 'login'; // 'login' | 'signup'
+let currentUser = null; // { key, username, displayName, isGuest }
+
+function readUsers() {
+  try { return JSON.parse(localStorage.getItem(AUTH_USERS_KEY) || '{}') || {}; } catch { return {}; }
+}
+function writeUsers(map) {
+  try { localStorage.setItem(AUTH_USERS_KEY, JSON.stringify(map)); } catch {}
+}
+function readSession() {
+  try { return JSON.parse(localStorage.getItem(AUTH_SESSION_KEY) || 'null'); } catch { return null; }
+}
+function writeSession(sess) {
+  try {
+    if (sess) localStorage.setItem(AUTH_SESSION_KEY, JSON.stringify(sess));
+    else localStorage.removeItem(AUTH_SESSION_KEY);
+  } catch {}
+}
+function normUserKey(raw) {
+  return String(raw || '').trim().toLowerCase();
+}
+function randomSalt() {
+  const arr = new Uint8Array(12);
+  if (window.crypto && crypto.getRandomValues) crypto.getRandomValues(arr);
+  else for (let i = 0; i < arr.length; i++) arr[i] = (Math.random() * 256) | 0;
+  return Array.from(arr, b => b.toString(16).padStart(2, '0')).join('');
+}
+async function hashPassword(password, salt) {
+  const text = `${salt}:${password}`;
+  if (window.crypto && crypto.subtle && typeof TextEncoder !== 'undefined') {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return 'sha256:' + Array.from(new Uint8Array(buf), b => b.toString(16).padStart(2, '0')).join('');
+  }
+  // Lightweight fallback hash for non-HTTPS local testing
+  let h1 = 0xdeadbeef ^ text.length, h2 = 0x41c6ce57 ^ text.length;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  return 'fb:' + (h1 >>> 0).toString(16) + (h2 >>> 0).toString(16);
+}
+
+function setAuthError(msg) {
+  $('authError').textContent = msg || '';
+  if (msg) {
+    const card = $('authCard');
+    card.classList.remove('shake');
+    void card.offsetWidth;
+    card.classList.add('shake');
+  }
+}
+
+function setAuthMode(next) {
+  authMode = next;
+  const signup = next === 'signup';
+  $('tabLogin').classList.toggle('active', !signup);
+  $('tabSignup').classList.toggle('active', signup);
+  $('tabLogin').setAttribute('aria-selected', String(!signup));
+  $('tabSignup').setAttribute('aria-selected', String(signup));
+  $('displayNameWrap').classList.toggle('hide', !signup);
+  $('confirmPassWrap').classList.toggle('hide', !signup);
+  $('authPass').setAttribute('autocomplete', signup ? 'new-password' : 'current-password');
+  $('authSubmit').textContent = signup ? 'Create Account' : 'Enter Arena';
+  setAuthError('');
+}
+
+function saveAccountData() {
+  if (!currentUser || currentUser.isGuest) return;
+  const users = readUsers();
+  const u = users[currentUser.key];
+  if (!u) return;
+  u.displayName = ($('name').value.trim() || u.displayName || u.username).slice(0, 12);
+  u.thresh = Math.round(CONFIG.minMatchScore * 100);
+  if (myProfile) u.profile = myProfile;
+  users[currentUser.key] = u;
+  writeUsers(users);
+}
+
+function applyProfileToUI(prof) {
+  if (prof && prof.regions) {
+    myProfile = prof;
+    if (prof.thumb) $('scanThumb').src = prof.thumb;
+    $('scanState').textContent = prof.hasEmb ? 'Full-body + Re-ID ready ✓' : 'Full-body profile ready ✓';
+    $('scanState').classList.add('ok');
+    $('scanSub').textContent = `Restored • ${prof.hasEmb ? 'MobileNet + 3-zone profile' : '3-zone appearance profile'}`;
+    if (prof.dom) {
+      $('swHead').style.background = prof.dom.head || '#555';
+      $('swUpper').style.background = prof.dom.upper || '#555';
+      $('swLower').style.background = prof.dom.lower || '#555';
+      $('scanSwatches').classList.remove('hide');
+    }
+    $('openScan').textContent = 'Rescan Full Body';
+  } else {
+    myProfile = null;
+    $('scanThumb').src = DEFAULT_THUMB;
+    $('scanState').textContent = 'Not scanned yet';
+    $('scanState').classList.remove('ok');
+    $('scanSub').textContent = 'Scan your full body (front camera + prop/mirror, or rear camera with a friend).';
+    $('scanSwatches').classList.add('hide');
+    $('openScan').textContent = 'Scan Full Body';
+  }
+}
+
+function enterLobby(user, rememberedProfile = null) {
+  currentUser = user;
+  $('acctName').textContent = user.displayName;
+  $('acctSub').textContent = user.isGuest ? 'Guest session' : `Signed in • ${user.username}`;
+  $('name').value = user.displayName.slice(0, 12);
+  applyProfileToUI(rememberedProfile);
+  $('authScreen').classList.add('hide');
+  $('lobby').classList.remove('hide');
+  setAuthError('');
+}
+
+async function handleAuthSubmit(e) {
+  e.preventDefault();
+  ensureAudio();
+  const rawUser = $('authUser').value.trim();
+  const pass = $('authPass').value;
+  const key = normUserKey(rawUser);
+  if (rawUser.length < 2) return setAuthError('Enter a callsign or email (at least 2 characters).');
+  if (pass.length < 6) return setAuthError('Password must be at least 6 characters.');
+
+  const users = readUsers();
+  const remember = $('authRemember').checked;
+
+  if (authMode === 'signup') {
+    const confirm = $('authConfirm').value;
+    if (pass !== confirm) return setAuthError('Passwords do not match.');
+    if (users[key]) return setAuthError('That account already exists. Switch to Sign In.');
+    const displayName = ($('authDisplay').value.trim() || rawUser.split('@')[0]).slice(0, 12) || 'Player';
+    const salt = randomSalt();
+    const passHash = await hashPassword(pass, salt);
+    users[key] = {
+      username: rawUser,
+      displayName,
+      salt,
+      passHash,
+      thresh: Math.round(CONFIG.minMatchScore * 100),
+      profile: null,
+      createdAt: Date.now()
+    };
+    writeUsers(users);
+    if (remember) writeSession({ key, isGuest: false });
+    else writeSession(null);
+    enterLobby({ key, username: rawUser, displayName, isGuest: false }, null);
+    say(`Welcome, ${displayName}! Scan your full body to enter a match.`);
+  } else {
+    const existing = users[key];
+    if (!existing) return setAuthError('Account not found. Create an account first.');
+    const checkHash = await hashPassword(pass, existing.salt);
+    if (checkHash !== existing.passHash) return setAuthError('Incorrect password. Please try again.');
+    if (typeof existing.thresh === 'number') setThreshold(existing.thresh);
+    if (remember) writeSession({ key, isGuest: false });
+    else writeSession(null);
+    enterLobby({ key, username: existing.username, displayName: existing.displayName, isGuest: false }, existing.profile || null);
+    say(existing.profile ? `Welcome back, ${existing.displayName}. Saved full-body scan loaded.` : `Welcome back, ${existing.displayName}.`);
+  }
+  $('authPass').value = '';
+  $('authConfirm').value = '';
+}
+
+function enterAsGuest() {
+  ensureAudio();
+  const tag = 'Guest' + Math.floor(10 + Math.random() * 89);
+  writeSession(null);
+  enterLobby({ key: null, username: 'guest', displayName: tag, isGuest: true }, null);
+  say('Playing as Guest. Progress is not saved across sessions.');
+}
+
+function logout() {
+  saveAccountData();
+  resetRoom('');
+  writeSession(null);
+  currentUser = null;
+  applyProfileToUI(null);
+  $('lobby').classList.add('hide');
+  $('authScreen').classList.remove('hide');
+  setAuthMode('login');
+  $('authPass').value = '';
+}
+
+function restoreSession() {
+  const sess = readSession();
+  if (!sess || sess.isGuest || !sess.key) return;
+  const users = readUsers();
+  const u = users[sess.key];
+  if (!u) { writeSession(null); return; }
+  if (typeof u.thresh === 'number') setThreshold(u.thresh);
+  enterLobby({ key: sess.key, username: u.username, displayName: u.displayName, isGuest: false }, u.profile || null);
+}
+
+setThreshold(Math.round(CONFIG.minMatchScore * 100));
+restoreSession();
+
+/* =========================
+   UI EVENTS
+========================= */
+$('tabLogin').onclick = () => setAuthMode('login');
+$('tabSignup').onclick = () => setAuthMode('signup');
+$('authForm').onsubmit = handleAuthSubmit;
+$('guestBtn').onclick = enterAsGuest;
+$('logoutBtn').onclick = logout;
+$('pwToggle').onclick = () => {
+  const inp = $('authPass');
+  const show = inp.type === 'password';
+  inp.type = show ? 'text' : 'password';
+  $('pwToggle').textContent = show ? 'HIDE' : 'SHOW';
+};
+$('name').onchange = saveAccountData;
+
+$('openScan').onclick = openScanner;
+$('scanCancel').onclick = closeScanner;
+$('scanFlip').onclick = () => startCamera(facing === 'environment' ? 'user' : 'environment').catch(e => say(e.message));
+$('scanAuto').onclick = startAutoScan;
+$('scanNow').onclick = captureFullBody;
+$('host').onclick = () => connectRoom(true);
+$('join').onclick = () => connectRoom(false);
+$('leaveRoom').onclick = () => resetRoom('Left room.');
+$('startMatch').onclick = hostBegin;
+$('againOverlay').onclick = hostBegin;
+
+$('startPractice').onclick = openPractice;
+$('pracExit').onclick = closePractice;
+$('pracAny').onclick = () => setPracticeKind('any');
+$('pracProf').onclick = () => setPracticeKind('profile');
+$('pracFlip').onclick = () => startCamera(facing === 'environment' ? 'user' : 'environment').catch(() => {});
+
+const toggleTune = () => $('tunePanel').classList.toggle('hide');
+$('tuneBtn').onclick = toggleTune;
+$('lobbyTune').onclick = toggleTune;
+$('tuneClose').onclick = () => $('tunePanel').classList.add('hide');
+$('tuneSlider').oninput = e => setThreshold(Number(e.target.value));
+document.querySelectorAll('#tunePanel [data-preset]').forEach(btn => {
+  btn.onclick = () => setThreshold(Number(btn.dataset.preset));
+});
+
+$('fire').onpointerdown = e => {
+  ensureAudio();
+  e.target.setPointerCapture(e.pointerId);
+  stopFire();
+  fire();
+  held = setInterval(fire, CONFIG.fireGapMs);
+};
+$('fire').onpointerup = $('fire').onpointercancel = $('fire').onlostpointercapture = stopFire;
+$('rel').onpointerdown = () => { ensureAudio(); reload(); };
+</script>
+</body>
+</html>
