@@ -1,0 +1,19 @@
+{
+  "name": "Last Standing AR",
+  "short_name": "LastStandAR",
+  "description": "Multiplayer AR shooter with full-body pose detection, AKM 7.62, Sniper .338 3x scope, procedural 3D geometry, PBR textures, and emissive bloom.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#050507",
+  "theme_color": "#050507",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='36' fill='%23050507'/%3E%3Ccircle cx='96' cy='96' r='56' fill='none' stroke='%23ff173a' stroke-width='10'/%3E%3Cline x1='96' y1='20' x2='96' y2='58' stroke='%23ffffff' stroke-width='10' stroke-linecap='round'/%3E%3Cline x1='96' y1='134' x2='96' y2='172' stroke='%23ffffff' stroke-width='10' stroke-linecap='round'/%3E%3Cline x1='20' y1='96' x2='58' y2='96' stroke='%23ffffff' stroke-width='10' stroke-linecap='round'/%3E%3Cline x1='134' y1='96' x2='172' y2='96' stroke='%23ffffff' stroke-width='10' stroke-linecap='round'/%3E%3Ccircle cx='96' cy='96' r='10' fill='%23ff173a'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -422,8 +422,28 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
   #scanBottom .row{flex:0 0 240px}
 }
 
+/* Kill feed, MVP scoreboard & Record Clip styles */
+#killFeed{position:fixed;top:calc(env(safe-area-inset-top) + 74px);right:var(--s-2);z-index:12;display:flex;flex-direction:column;gap:6px;pointer-events:none;max-width:min(72vw,280px)}
+.kfItem{background:rgba(5,5,8,.84);border:1px solid var(--line);border-left:3px solid var(--red);border-radius:var(--r-sm);padding:5px 10px;font-size:11px;font-family:"Chakra Petch",sans-serif;letter-spacing:.03em;color:#fff;backdrop-filter:blur(8px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.kfItem.hs{border-left-color:#fff;color:#fff}
+.kfItem b{color:#ff8fa3}
+#recBtn.rec{background:var(--red)!important;border-color:#ff8fa3!important;color:#fff!important;animation:recPulse 1s ease-in-out infinite}
+@keyframes recPulse{0%,100%{opacity:1}50%{opacity:.68}}
+#scoreboard{position:fixed;inset:0;z-index:22;display:flex;align-items:center;justify-content:center;background:rgba(3,3,6,.82);backdrop-filter:blur(14px);padding:var(--s-3)}
+.sbCard{width:min(100%,460px);background:var(--glass-2);border:1px solid var(--line);border-radius:var(--r-lg);padding:var(--s-3);display:flex;flex-direction:column;gap:var(--s-2);box-shadow:0 24px 64px rgba(0,0,0,.65)}
+.sbHead{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--line);padding-bottom:var(--s-1)}
+.sbHead h2{margin:0;font-family:"Chakra Petch",sans-serif;font-size:20px;letter-spacing:.04em;color:#fff}
+.sbMvp{font-size:11px;color:#ff8fa3;letter-spacing:.06em;text-transform:uppercase;font-weight:700}
+.sbTable{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}
+.sbTable th{color:var(--muted);font-weight:600;text-align:left;padding:6px 4px;border-bottom:1px solid var(--line);font-size:10px;text-transform:uppercase;letter-spacing:.06em}
+.sbTable td{padding:8px 4px;border-bottom:1px solid rgba(255,255,255,.06);color:#fff}
+.sbTable tr.mvp td:first-child{color:#ff8fa3;font-weight:700}
 .hide{display:none!important}
 </style>
+<link rel="manifest" href="manifest.json">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#050507">
 </head>
 <body>
 <video id="cam" autoplay playsinline muted></video>
@@ -462,8 +482,11 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
   <button id="zoomBtn">1.0x Zoom</button>
   <button id="geoBtn" class="active">3D Geo ON</button>
   <button id="bloomBtn" class="active">Bloom ON</button>
+  <button id="recBtn">Rec Clip</button>
   <button id="orientBtn">Auto View</button>
 </div>
+
+<div id="killFeed"></div>
 
 <div id="tunePanel" class="hide">
   <div class="tuneHead">
@@ -487,6 +510,23 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
   <button id="fire">Fire</button>
 </div>
 <button id="againOverlay" class="hide">Rematch</button>
+
+<div id="scoreboard" class="hide">
+  <div class="sbCard">
+    <div class="sbHead">
+      <h2 id="sbTitle">Match Over</h2>
+      <span class="sbMvp" id="sbMvp"></span>
+    </div>
+    <table class="sbTable">
+      <thead><tr><th>Player</th><th>K</th><th>HS</th><th>HP</th><th>Long</th></tr></thead>
+      <tbody id="sbBody"></tbody>
+    </table>
+    <div class="row">
+      <button id="sbRematch" class="good hide">Rematch</button>
+      <button id="sbClose" class="alt">Lobby</button>
+    </div>
+  </div>
+</div>
 
 <!-- Full-body enrollment camera overlay -->
 <div id="scanner" class="hide">
@@ -672,6 +712,10 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
         <span class="label" style="color:var(--muted)">Room Code</span>
         <b id="roomCodeText">----</b>
       </div>
+      <div class="row">
+        <button id="inviteWa" class="alt" style="flex:1">WhatsApp Invite</button>
+        <button id="inviteCopy" class="alt" style="flex:1">Copy Link</button>
+      </div>
       <div id="roster"></div>
       <div class="row">
         <button id="startMatch" class="good hide">Start Match</button>
@@ -834,6 +878,7 @@ function makeClipCurve(amount = 18) {
   return curve;
 }
 
+let audioRecDest = null;
 function ensureAudio() {
   if (!audio) {
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -849,6 +894,12 @@ function ensureAudio() {
       const master = audio.createGain();
       master.gain.value = 1.0;
       comp.connect(master).connect(audio.destination);
+      if (audio.createMediaStreamDestination) {
+        try {
+          audioRecDest = audio.createMediaStreamDestination();
+          master.connect(audioRecDest);
+        } catch {}
+      }
       audioBus = comp;
       // Pre-generate 1.0s white noise buffer for zero-GC rapid fire & sniper echo
       const len = Math.max(1, (audio.sampleRate * 1.0) | 0);
@@ -2844,6 +2895,212 @@ function spawnBullet(w, h, target, wep) {
   });
 }
 
+/* =========================
+   FLOATING DAMAGE NUMBERS, KILL FEED, SCOREBOARD, RECORD CLIP & INVITE LINKS
+========================= */
+const dmgNums = [];
+const matchStats = new Map();
+let recRecorder = null, recChunks = [], recActive = false, recStopTimer = null;
+
+function spawnDmgNum(x, y, dmg, isHead, distM) {
+  if (dmgNums.length >= 16) dmgNums.shift();
+  dmgNums.push({
+    x: x + (Math.random() - 0.5) * 18,
+    y: y - 10,
+    vy: isHead ? -2.2 : -1.6,
+    txt: isHead ? `-${dmg} HS` : `-${dmg}`,
+    sub: distM ? `${distM}m` : '',
+    col: isHead ? '#ffffff' : '#ff3b5c',
+    life: 1
+  });
+}
+
+function drawDmgNums() {
+  if (!dmgNums.length) return;
+  g.save();
+  g.textAlign = 'center';
+  for (let i = dmgNums.length - 1; i >= 0; i--) {
+    const d = dmgNums[i];
+    d.y += d.vy;
+    d.vy *= 0.94;
+    d.life -= 0.028;
+    if (d.life <= 0) { dmgNums.splice(i, 1); continue; }
+    g.globalAlpha = clamp(d.life * 1.4, 0, 1);
+    g.font = 'bold 16px "Chakra Petch", sans-serif';
+    g.fillStyle = '#000';
+    g.fillText(d.txt, d.x + 1, d.y + 1);
+    g.fillStyle = d.col;
+    g.fillText(d.txt, d.x, d.y);
+    if (d.sub) {
+      g.font = 'bold 9px sans-serif';
+      g.fillStyle = 'rgba(255,255,255,.8)';
+      g.fillText(d.sub, d.x, d.y + 11);
+    }
+  }
+  g.globalAlpha = 1;
+  g.textAlign = 'left';
+  g.restore();
+}
+
+function pushKillFeed(killer, victim, wepLabel, isHead, distM) {
+  const feed = $('killFeed');
+  if (!feed) return;
+  const el = document.createElement('div');
+  el.className = 'kfItem' + (isHead ? ' hs' : '');
+  const distTxt = distM ? ` • ${distM}m` : '';
+  el.innerHTML = '';
+  const kSpan = document.createElement('span'); kSpan.textContent = killer + ' ';
+  const wSpan = document.createElement('b'); wSpan.textContent = `[${wepLabel}${isHead ? ' HS' : ''}${distTxt}] `;
+  const vSpan = document.createElement('span'); vSpan.textContent = victim;
+  el.append(kSpan, wSpan, vSpan);
+  feed.append(el);
+  while (feed.children && feed.children.length > 4) feed.firstChild.remove();
+  setTimeout(() => { try { el.remove(); } catch {} }, 4200);
+}
+
+function ensureStat(id, nm) {
+  if (!matchStats.has(id)) {
+    matchStats.set(id, { id, name: nm || 'Player', kills: 0, heads: 0, hits: 0, longest: 0 });
+  }
+  const st = matchStats.get(id);
+  if (nm) st.name = nm;
+  return st;
+}
+
+function recordMatchHit(shooterId, targetId, isHead, isKill, distM) {
+  const shooter = players.find(p => p.id === shooterId);
+  const st = ensureStat(shooterId, shooter ? shooter.name : 'Player');
+  st.hits++;
+  if (isHead) st.heads++;
+  if (isKill) st.kills++;
+  if (distM && distM > st.longest) st.longest = distM;
+}
+
+function showScoreboard(winnerId) {
+  const sb = $('scoreboard');
+  const body = $('sbBody');
+  if (!sb || !body) return;
+  const rows = players.map(p => {
+    const st = ensureStat(p.id, p.name);
+    return { name: p.name, hp: p.hp, kills: st.kills, heads: st.heads, longest: st.longest, id: p.id };
+  }).sort((a, b) => (b.id === winnerId ? 1 : 0) - (a.id === winnerId ? 1 : 0) || b.kills - a.kills || b.hp - a.hp);
+  body.innerHTML = '';
+  rows.forEach((r, idx) => {
+    const tr = document.createElement('tr');
+    if (idx === 0) tr.className = 'mvp';
+    const cells = [
+      (idx === 0 ? '★ ' : '') + r.name,
+      String(r.kills),
+      String(r.heads),
+      r.hp > 0 ? String(r.hp) : 'OUT',
+      r.longest ? `${r.longest}m` : '--'
+    ];
+    cells.forEach(txt => {
+      const td = document.createElement('td');
+      td.textContent = txt;
+      tr.append(td);
+    });
+    body.append(tr);
+  });
+  const w = players.find(p => p.id === winnerId);
+  $('sbTitle').textContent = winnerId === (peer && peer.id) ? 'Victory!' : 'Match Over';
+  $('sbMvp').textContent = w ? `MVP: ${w.name}` : '';
+  $('sbRematch').classList.toggle('hide', !isHost);
+  sb.classList.remove('hide');
+}
+
+function hideScoreboard() {
+  const sb = $('scoreboard');
+  if (sb) sb.classList.add('hide');
+}
+
+function getInviteUrl() {
+  const base = window.location.origin + window.location.pathname;
+  return code ? `${base}?room=${encodeURIComponent(code)}` : base;
+}
+
+function copyInviteLink() {
+  const url = getInviteUrl();
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).then(() => say(`Invite link copied for room ${code}!`)).catch(() => say(`Share code: ${code}`));
+  } else {
+    say(`Share link: ${url}`);
+  }
+}
+
+function shareInviteWhatsApp() {
+  const text = `Join my Last Standing AR match! Room Code: ${code} (no download, play in browser): ${getInviteUrl()}`;
+  const waUrl = `https://wa.me/?text=${encodeURIComponent(text)}`;
+  try { window.open(waUrl, '_blank', 'noopener'); } catch {}
+}
+
+function applyInviteFromUrl() {
+  try {
+    const params = new URLSearchParams(window.location.search || '');
+    const room = (params.get('room') || '').trim().toUpperCase().slice(0, 4);
+    if (room && room.length === 4) {
+      $('code').value = room;
+      say(`Invite code ${room} loaded — scan your body and tap Join.`);
+    }
+  } catch {}
+}
+
+function stopRecordClip() {
+  clearTimeout(recStopTimer);
+  recStopTimer = null;
+  if (recRecorder && recRecorder.state !== 'inactive') {
+    try { recRecorder.stop(); } catch {}
+  }
+  recActive = false;
+  const rb = $('recBtn');
+  if (rb) { rb.textContent = 'Rec Clip'; rb.classList.remove('rec'); }
+}
+
+function toggleRecordClip() {
+  if (recActive) { stopRecordClip(); return; }
+  ensureAudio();
+  if (!cv.captureStream || typeof MediaRecorder === 'undefined') {
+    $('msg').textContent = 'Clip recording not supported on this browser';
+    later(() => { if (mode === 'practice' || mode === 'match') $('msg').textContent = ''; }, 1800);
+    return;
+  }
+  try {
+    const vStream = cv.captureStream(30);
+    const tracks = [...vStream.getVideoTracks()];
+    if (audioRecDest && audioRecDest.stream) {
+      audioRecDest.stream.getAudioTracks().forEach(t => tracks.push(t));
+    }
+    const mixed = new MediaStream(tracks);
+    const mime = MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+      ? 'video/webm;codecs=vp9,opus' : (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported('video/webm') ? 'video/webm' : '');
+    recChunks = [];
+    recRecorder = mime ? new MediaRecorder(mixed, { mimeType: mime }) : new MediaRecorder(mixed);
+    recRecorder.ondataavailable = e => { if (e.data && e.data.size > 0) recChunks.push(e.data); };
+    recRecorder.onstop = () => {
+      try {
+        const blob = new Blob(recChunks, { type: recRecorder.mimeType || 'video/webm' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = `last-standing-ar-${Date.now()}.webm`;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 4000);
+      } catch {}
+    };
+    recRecorder.start();
+    recActive = true;
+    const rb = $('recBtn');
+    if (rb) { rb.textContent = 'Stop REC'; rb.classList.add('rec'); }
+    // Auto-stop after 20s so clips are instant Reel/Short length
+    recStopTimer = setTimeout(stopRecordClip, 20000);
+  } catch (e) {
+    recActive = false;
+    $('msg').textContent = 'Could not start recording';
+  }
+}
+
 function resolveBulletImpact(b) {
   b.resolved = true;
   const endY = b.ey + b.dropPx * 0.35;
@@ -2862,6 +3119,7 @@ function resolveBulletImpact(b) {
   shotFeedback = `${b.distM}m • -${dmg}`;
   shotFeedbackAt = hitAt;
   spawnSparks(b.ex, endY, true, isHead);
+  spawnDmgNum(b.ex, endY, dmg, isHead, b.distM);
   sfxHitConfirm(isHead);
   if (!live || (mode !== 'practice' && mode !== 'match')) return;
 
@@ -2875,6 +3133,7 @@ function resolveBulletImpact(b) {
       pracStats.kos++;
       pracTargetHp.set(key, 0);
       beep(980, 0.12, 'triangle', 0.12);
+      pushKillFeed('You', 'Target', wep.label, isHead, b.distM);
       $('msg').textContent = `${isHead ? 'HEADSHOT ' : ''}KO • ${b.distM}m`;
       later(() => {
         pracTargetHp.set(key, CONFIG.hp);
@@ -2885,8 +3144,8 @@ function resolveBulletImpact(b) {
     }
     updatePracticeHud();
   } else {
-    if (isHost) hostApplyHit(peer.id, t.id, t.z, wep.id);
-    else conns.host && conns.host.open && conns.host.send({ t: 'hit', id: t.id, z: t.z, w: wep.id });
+    if (isHost) hostApplyHit(peer.id, t.id, t.z, wep.id, b.distM);
+    else conns.host && conns.host.open && conns.host.send({ t: 'hit', id: t.id, z: t.z, w: wep.id, d: b.distM });
   }
 }
 
@@ -3472,6 +3731,7 @@ function drawLoop() {
 
       // Composite 2-mip additive emissive bloom halos (zero shadowBlur!)
       compositeBloom(w, h);
+      drawDmgNums();
 
       // Subtle firing shock edge flash
       if (shotPulse > 0.05) {
@@ -3584,6 +3844,10 @@ function startMatch() {
   stopFire();
   tracks.clear();
   bullets.length = 0;
+  dmgNums.length = 0;
+  matchStats.clear();
+  const kf = $('killFeed'); if (kf) kf.innerHTML = '';
+  hideScoreboard();
   clearGeoPools();
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
@@ -3626,6 +3890,7 @@ function endMatch(winner) {
   live = playing = false;
   stopFire();
   clearTimers();
+  stopRecordClip();
   bullets.length = 0;
   clearGeoPools();
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
@@ -3633,7 +3898,7 @@ function endMatch(winner) {
   updateTacUI();
   const w = players.find(p => p.id === winner);
   $('msg').textContent = winner === (peer && peer.id) ? 'You win!' : `${w ? w.name : 'Nobody'} wins`;
-  if (isHost) $('againOverlay').classList.remove('hide');
+  showScoreboard(winner);
 }
 
 function reload() {
@@ -3730,7 +3995,7 @@ function hostCheckEnd() {
   }
 }
 const lastSniperHitByPeer = new Map();
-function hostApplyHit(shooterId, targetId, z, wepId = 'akm') {
+function hostApplyHit(shooterId, targetId, z, wepId = 'akm', distM = 0) {
   if (!playing || shooterId === targetId) return;
   const now = Date.now();
   const wep = WEAPONS[wepId] || WEAPONS.akm;
@@ -3742,7 +4007,17 @@ function hostApplyHit(shooterId, targetId, z, wepId = 'akm') {
   lastHitByPeer.set(shooterId, now);
   if (wep.id === 'sniper') lastSniperHitByPeer.set(shooterId, now);
   const dmg = wep.damage[z] || wep.damage.body;
-  players = players.map(p => p === target ? { ...p, hp: Math.max(0, p.hp - dmg) } : p);
+  const nextHp = Math.max(0, target.hp - dmg);
+  const isHead = z === 'head';
+  const isKill = nextHp === 0;
+  const safeDist = Number.isFinite(distM) ? clamp(Math.round(distM), 0, 120) : 0;
+  recordMatchHit(shooterId, targetId, isHead, isKill, safeDist);
+  players = players.map(p => p === target ? { ...p, hp: nextHp } : p);
+  if (isKill) {
+    const kfMsg = { t: 'kf', k: shooter.name, v: target.name, w: wep.label, hs: isHead, d: safeDist };
+    toAll(kfMsg);
+    pushKillFeed(kfMsg.k, kfMsg.v, kfMsg.w, kfMsg.hs, kfMsg.d);
+  }
   hostBroadcast(false);
   hostCheckEnd();
 }
@@ -3773,7 +4048,7 @@ function hostWire(c) {
       hostBroadcast(true);
     }
     if (m.t === 'hit' && conns[c.peer]) {
-      hostApplyHit(c.peer, m.id, m.z, m.w);
+      hostApplyHit(c.peer, m.id, m.z, m.w, m.d);
     }
   });
   c.on('close', () => {
@@ -3855,6 +4130,10 @@ function resetRoom(msg) {
   $('againOverlay').classList.add('hide');
   $('lobby').classList.remove('hide');
   $('msg').textContent = '';
+  stopRecordClip();
+  hideScoreboard();
+  dmgNums.length = 0;
+  const kf = $('killFeed'); if (kf) kf.innerHTML = '';
   bullets.length = 0;
   clearGeoPools();
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
@@ -3917,6 +4196,7 @@ async function connectRoom(asHost) {
         if (!m || typeof m !== 'object') return;
         if (m.t === 'roster') applyRoster(m.players);
         if (m.t === 'state') applyHpState(m.players);
+        if (m.t === 'kf') pushKillFeed(m.k, m.v, m.w, m.hs, m.d);
         if (m.t === 'start') startMatch();
         if (m.t === 'end') endMatch(m.w);
         if (m.t === 'no') resetRoom(m.why);
@@ -4009,6 +4289,9 @@ function closePractice() {
   clearTimers();
   live = false;
   mode = 'lobby';
+  stopRecordClip();
+  dmgNums.length = 0;
+  const kf = $('killFeed'); if (kf) kf.innerHTML = '';
   bullets.length = 0;
   clearGeoPools();
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
@@ -4259,9 +4542,13 @@ $('scanAuto').onclick = startAutoScan;
 $('scanNow').onclick = captureFullBody;
 $('host').onclick = () => connectRoom(true);
 $('join').onclick = () => connectRoom(false);
+$('inviteWa').onclick = shareInviteWhatsApp;
+$('inviteCopy').onclick = copyInviteLink;
 $('leaveRoom').onclick = () => resetRoom('Left room.');
 $('startMatch').onclick = hostBegin;
 $('againOverlay').onclick = hostBegin;
+$('sbRematch').onclick = () => { hideScoreboard(); hostBegin(); };
+$('sbClose').onclick = () => { hideScoreboard(); resetRoom('Match ended.'); };
 
 $('startPractice').onclick = openPractice;
 $('pracExit').onclick = closePractice;
@@ -4288,7 +4575,13 @@ $('bloomBtn').onclick = () => {
   bloomOn = !bloomOn;
   updateTacUI();
 };
+$('recBtn').onclick = toggleRecordClip;
 $('orientBtn').onclick = cycleOrientation;
+
+applyInviteFromUrl();
+if ('serviceWorker' in navigator && window.location && window.location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
 
 const toggleTune = () => $('tunePanel').classList.toggle('hide');
 $('tuneBtn').onclick = toggleTune;
