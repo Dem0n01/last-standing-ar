@@ -375,19 +375,35 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 #scanCount{position:fixed;z-index:21;top:40%;left:0;width:100%;text-align:center;font-size:4.5rem;font-weight:700;color:#fff;text-shadow:0 0 28px var(--red),0 4px 16px #000;pointer-events:none}
 
 /* Practice & Tactical bars + Tune modal */
-#practiceBar{position:fixed;z-index:6;left:var(--s-2);top:calc(env(safe-area-inset-top) + var(--s-8));display:flex;flex-wrap:wrap;gap:var(--s-1);pointer-events:auto;max-width:74vw}
-#practiceBar button,#tacBar button{
+#practiceBar{position:fixed;z-index:6;left:var(--s-2);top:calc(env(safe-area-inset-top) + var(--s-7));display:flex;flex-wrap:wrap;gap:var(--s-1);pointer-events:auto;max-width:74vw}
+#practiceBar button,#tacBar button,#gearDrawer button{
   min-height:var(--s-4);padding:0 12px;border-radius:var(--r-pill);
-  font-size:var(--t-micro);letter-spacing:.08em;
+  font-size:var(--t-micro);letter-spacing:.06em;
   background:var(--glass-1);color:#fff;border:1px solid var(--line-hi);
-  backdrop-filter:blur(12px);box-shadow:var(--spec-top);
+  backdrop-filter:blur(12px);box-shadow:var(--spec-top);white-space:nowrap;
 }
-#practiceBar button.active,#tacBar button.active{
+#practiceBar button.active,#tacBar button.active,#gearDrawer button.active{
   background:rgba(255,23,58,.34);border-color:#fff;color:#fff;
   box-shadow:0 0 14px rgba(255,23,58,.65),var(--spec-top);
 }
-#tacBar{position:fixed;z-index:6;left:var(--s-2);bottom:calc(env(safe-area-inset-bottom) + 128px);display:flex;flex-wrap:wrap;gap:var(--s-1);pointer-events:auto;max-width:76vw}
-#tacBar button.nv-on{background:rgba(255,255,255,.22);border-color:#fff;color:#fff;box-shadow:0 0 14px rgba(255,255,255,.5)}
+#tacBar{
+  position:fixed;z-index:6;left:50%;transform:translateX(-50%);
+  bottom:calc(env(safe-area-inset-bottom) + 124px);
+  display:flex;align-items:center;justify-content:center;gap:6px;
+  pointer-events:auto;max-width:calc(100vw - 24px);flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;
+}
+#tacBar::-webkit-scrollbar{display:none}
+#gearBtn.rec-on{border-color:#ff173a!important;background:rgba(255,23,58,.45)!important;animation:recPulse 1s ease-in-out infinite}
+#gearDrawer{
+  position:fixed;z-index:18;left:50%;transform:translateX(-50%);
+  bottom:calc(env(safe-area-inset-bottom) + 166px);
+  width:min(352px,92vw);padding:var(--s-2);border-radius:var(--r-lg);
+  background:var(--glass-2);border:1px solid var(--line-hi);
+  backdrop-filter:blur(22px) saturate(150%);box-shadow:var(--shadow-glass);
+  display:grid;grid-template-columns:repeat(3,1fr);gap:var(--s-1);pointer-events:auto;
+}
+#gearDrawer button{width:100%;padding:0 6px;font-size:10px}
+#gearDrawer button.nv-on{background:rgba(255,255,255,.22);border-color:#fff;color:#fff;box-shadow:0 0 14px rgba(255,255,255,.5)}
 #cam.nv{filter:brightness(1.85) contrast(1.38) saturate(1.12)}
 #screenFlash{position:fixed;inset:0;z-index:19;pointer-events:none;border:24px solid rgba(255,255,255,.92);box-shadow:inset 0 0 88px rgba(255,255,255,.8)}
 
@@ -416,7 +432,8 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
   #fire{right:var(--s-2)}
   #rel{left:var(--s-2)}
   #practiceBar{top:calc(env(safe-area-inset-top) + var(--s-6));left:var(--s-2);max-width:60vw}
-  #tacBar{left:104px;bottom:calc(env(safe-area-inset-bottom) + var(--s-2));max-width:calc(100vw - 208px)}
+  #tacBar{left:50%;bottom:calc(env(safe-area-inset-bottom) + var(--s-2));max-width:calc(100vw - 188px)}
+  #gearDrawer{bottom:calc(env(safe-area-inset-bottom) + 58px)}
   #tunePanel{bottom:calc(env(safe-area-inset-bottom) + var(--s-2));padding:var(--s-2)}
   #scanBottom{flex-direction:row;align-items:center;gap:var(--s-2)}
   #scanBottom .row{flex:0 0 240px}
@@ -477,15 +494,19 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 <div id="tacBar" class="hide">
   <button id="weaponBtn" class="active">AKM 7.62</button>
   <button id="scopeBtn" class="hide">Scope Off</button>
+  <button id="breathBtn" class="hide">Hold Breath</button>
+  <button id="flashBtn">Flash</button>
+  <button id="gearBtn">Gear</button>
+</div>
+
+<div id="gearDrawer" class="hide">
   <button id="torchBtn">Light Off</button>
   <button id="nvBtn">NV Off</button>
   <button id="zoomBtn">1.0x Zoom</button>
+  <button id="skinBtn">Skin: Tact</button>
   <button id="geoBtn" class="active">3D Geo ON</button>
   <button id="bloomBtn" class="active">Bloom ON</button>
   <button id="recBtn">Rec Clip</button>
-  <button id="skinBtn">Skin: Tact</button>
-  <button id="breathBtn" class="hide">Hold Breath</button>
-  <button id="flashBtn">Flash</button>
   <button id="remoteBtn">Feed: Cam</button>
   <button id="orientBtn">Auto View</button>
 </div>
@@ -3103,6 +3124,8 @@ function stopRecordClip() {
   recActive = false;
   const rb = $('recBtn');
   if (rb) { rb.textContent = 'Rec Clip'; rb.classList.remove('rec'); }
+  const gb = $('gearBtn');
+  if (gb) gb.classList.remove('rec-on');
 }
 
 function toggleRecordClip() {
@@ -3142,6 +3165,8 @@ function toggleRecordClip() {
     recActive = true;
     const rb = $('recBtn');
     if (rb) { rb.textContent = 'Stop REC'; rb.classList.add('rec'); }
+    const gb = $('gearBtn');
+    if (gb) gb.classList.add('rec-on');
     // Auto-stop after 20s so clips are instant Reel/Short length
     recStopTimer = setTimeout(stopRecordClip, 20000);
   } catch (e) {
@@ -4010,6 +4035,7 @@ function startMatch() {
   $('btns').classList.remove('hide');
   $('tacBar').classList.remove('hide');
   $('practiceBar').classList.add('hide');
+  $('gearDrawer').classList.add('hide');
   $('tunePanel').classList.add('hide');
   $('telemetry').classList.remove('hide');
   $('againOverlay').classList.add('hide');
@@ -4265,6 +4291,7 @@ function resetRoom(msg) {
   $('hud').classList.add('hide');
   $('btns').classList.add('hide');
   $('tacBar').classList.add('hide');
+  $('gearDrawer').classList.add('hide');
   $('practiceBar').classList.add('hide');
   $('telemetry').classList.add('hide');
   $('tunePanel').classList.add('hide');
@@ -4439,6 +4466,7 @@ function closePractice() {
   cyclingUntil = 0;
   shotFeedback = '';
   $('tacBar').classList.add('hide');
+  $('gearDrawer').classList.add('hide');
   $('practiceBar').classList.add('hide');
   $('telemetry').classList.add('hide');
   $('tunePanel').classList.add('hide');
@@ -4721,6 +4749,12 @@ $('skinBtn').onclick = cycleSkin;
 $('breathBtn').onclick = () => toggleBreath();
 $('flashBtn').onclick = () => { ensureAudio(); triggerFlashbang(); };
 $('remoteBtn').onclick = cycleRemoteFeed;
+$('gearBtn').onclick = () => {
+  const gd = $('gearDrawer');
+  const open = gd.classList.toggle('hide') === false;
+  $('gearBtn').classList.toggle('active', open);
+  if (open) $('tunePanel').classList.add('hide');
+};
 $('orientBtn').onclick = cycleOrientation;
 
 applyInviteFromUrl();
@@ -4728,7 +4762,13 @@ if ('serviceWorker' in navigator && window.location && window.location.protocol.
   navigator.serviceWorker.register('./sw.js').catch(() => {});
 }
 
-const toggleTune = () => $('tunePanel').classList.toggle('hide');
+const toggleTune = () => {
+  const open = $('tunePanel').classList.toggle('hide') === false;
+  if (open) {
+    $('gearDrawer').classList.add('hide');
+    $('gearBtn').classList.remove('active');
+  }
+};
 $('tuneBtn').onclick = toggleTune;
 $('lobbyTune').onclick = toggleTune;
 $('tuneClose').onclick = () => $('tunePanel').classList.add('hide');
