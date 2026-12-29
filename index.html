@@ -483,10 +483,15 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
   <button id="geoBtn" class="active">3D Geo ON</button>
   <button id="bloomBtn" class="active">Bloom ON</button>
   <button id="recBtn">Rec Clip</button>
+  <button id="skinBtn">Skin: Tact</button>
+  <button id="breathBtn" class="hide">Hold Breath</button>
+  <button id="flashBtn">Flash</button>
+  <button id="remoteBtn">Feed: Cam</button>
   <button id="orientBtn">Auto View</button>
 </div>
 
 <div id="killFeed"></div>
+<div id="flashBlind" class="hide" style="position:fixed;inset:0;z-index:20;background:#fff;pointer-events:none;opacity:0;transition:opacity .12s"></div>
 
 <div id="tunePanel" class="hide">
   <div class="tuneHead">
@@ -786,11 +791,11 @@ const CONFIG = {
   trackTtlMs: 2400,
   appRefreshMs: 220,
   embRefreshMs: 3800,
-  maxPlayers: 4
+  maxPlayers: 8
 };
 
-// Palette assigned automatically for HUD clarity (glowing red & white theme).
-const BADGE_COLS = ['#ff173a', '#ffffff', '#ff5c77', '#d4d4d8'];
+// Palette assigned automatically for HUD clarity (glowing red & white theme, 8 players).
+const BADGE_COLS = ['#ff173a', '#ffffff', '#ff5c77', '#d4d4d8', '#ff8fa3', '#f4f4f5', '#c8102e', '#a1a1aa'];
 
 // MoveNet 17-keypoint skeleton & anatomical groups
 const BONES = [
@@ -842,6 +847,21 @@ let activeWeapon = 'akm';
 const ammoByWeapon = { akm: WEAPONS.akm.mag, sniper: WEAPONS.sniper.mag };
 let ammo = WEAPONS.akm.mag, reloading = false, reloadAt = 0, live = false, playing = false;
 let scoped = false, preScopeZoom = 1, scopeBlink = 0, cyclingUntil = 0;
+let breathHeld = false, flashCooldown = 0, hitDirAngle = 0, hitDirAt = 0;
+let autoLowTriggered = false, lowFpsStreak = 0, remoteFeedPeer = null;
+const SKINS = [
+  { id: 'tact',    label: 'Tact',    body: null,      wood: null,      accent: '#ff173a', metal: null },
+  { id: 'crimson', label: 'Crimson', body: '#3b0912', wood: '#5a1120', accent: '#ff4d6d', metal: '#1c0b10' },
+  { id: 'gold',    label: 'Gold',    body: '#c89b3c', wood: '#5a3a18', accent: '#ffe599', metal: '#9a7122' },
+  { id: 'chrome',  label: 'Chrome',  body: '#a1a1aa', wood: '#3f3f46', accent: '#ffffff', metal: '#e4e4e7' }
+];
+let activeSkinIdx = (() => {
+  try {
+    const v = parseInt(localStorage.getItem('lsar_skin_idx') || '0', 10);
+    return Number.isFinite(v) && v >= 0 && v < SKINS.length ? v : 0;
+  } catch { return 0; }
+})();
+const curSkin = () => SKINS[activeSkinIdx] || SKINS[0];
 let lastShot = 0, flash = 0, shotPulse = 0, hitAt = 0, hurtAt = 0, zoneText = '', shownHp = 100;
 let shotFeedback = '', shotFeedbackAt = 0;
 let held = null, timers = [], scanTimer = null, scanCountdown = 0, capturing = false;
@@ -1102,6 +1122,22 @@ function updateTacUI() {
   if (bb) {
     bb.textContent = bloomOn ? 'Bloom ON' : 'Bloom Off';
     bb.classList.toggle('active', bloomOn);
+  }
+  const skb = $('skinBtn'), brb = $('breathBtn'), flb = $('flashBtn'), rmb = $('remoteBtn');
+  if (skb) skb.textContent = 'Skin: ' + curSkin().label;
+  if (brb) {
+    brb.classList.toggle('hide', !(activeWeapon === 'sniper' && scoped));
+    brb.textContent = breathHeld ? 'Steady ON' : 'Hold Breath';
+    brb.classList.toggle('active', breathHeld);
+  }
+  if (flb) {
+    const cd = Math.max(0, Math.ceil((flashCooldown - Date.now()) / 1000));
+    flb.textContent = cd > 0 ? `Flash ${cd}s` : 'Flash';
+    flb.disabled = cd > 0;
+  }
+  if (rmb) {
+    rmb.textContent = remoteFeedPeer ? 'Feed: Remote' : 'Feed: Cam';
+    rmb.classList.toggle('active', Boolean(remoteFeedPeer));
   }
   cam.classList.toggle('nv', nvOn);
   $('screenFlash').classList.toggle('hide', !(torchOn && !hwTorch && (mode === 'scan' || mode === 'match' || mode === 'practice')));
@@ -1896,6 +1932,19 @@ async function detectLoop() {
       if (lastDetTick) {
         const inst = 1000 / Math.max(1, tickNow - lastDetTick);
         detFps = detFps ? detFps * 0.8 + inst * 0.2 : inst;
+        if (!autoLowTriggered && (mode === 'match' || mode === 'practice')) {
+          if (detFps < 20) {
+            lowFpsStreak++;
+            if (lowFpsStreak >= 6) {
+              autoLowTriggered = true;
+              if (bloomOn) bloomOn = false;
+              else if (geoOn) geoOn = false;
+              updateTacUI();
+            }
+          } else {
+            lowFpsStreak = 0;
+          }
+        }
       }
       lastDetTick = tickNow;
       if (mode === 'practice' || mode === 'match') {
@@ -3203,12 +3252,95 @@ function drawSparks() {
   updateAndDrawRingPool();
 }
 
+function cycleSkin() {
+  activeSkinIdx = (activeSkinIdx + 1) % SKINS.length;
+  try { localStorage.setItem('lsar_skin_idx', String(activeSkinIdx)); } catch {}
+  updateTacUI();
+}
+
+function toggleBreath(force) {
+  if (!(activeWeapon === 'sniper' && scoped)) {
+    breathHeld = false;
+    updateTacUI();
+    return;
+  }
+  breathHeld = typeof force === 'boolean' ? force : !breathHeld;
+  updateTacUI();
+}
+
+function triggerFlashbang() {
+  const now = Date.now();
+  if (!live || (mode !== 'match' && mode !== 'practice') || now < flashCooldown) return;
+  flashCooldown = now + 8000;
+  updateTacUI();
+  later(updateTacUI, 8050);
+  // Pop shockwave ring & brief flashblind + ear ring SFX
+  const w = window.innerWidth, h = window.innerHeight;
+  spawnShockRing(w * 0.5, h * 0.5, Math.min(w, h) * 0.42, 0.2, 0, 0.06);
+  noiseBurst(0.18, 'highpass', 1800, 900, 0.9, 0, 0.8, true);
+  beep(2850, 0.45, 'sine', 0.07);
+  const fb = $('flashBlind');
+  if (fb) {
+    fb.classList.remove('hide');
+    fb.style.opacity = '0.88';
+    later(() => { fb.style.opacity = '0'; }, 380);
+    later(() => { fb.classList.add('hide'); }, 650);
+  }
+  if (mode === 'match' && !isHost && conns.host && conns.host.open) {
+    conns.host.send({ t: 'flash' });
+  } else if (mode === 'match' && isHost) {
+    toAll({ t: 'flash' });
+  }
+}
+
+function cycleRemoteFeed() {
+  const foeVids = [...document.querySelectorAll('#foes video')].filter(v => v && v.srcObject);
+  if (!foeVids.length) {
+    remoteFeedPeer = null;
+    if (stream && cam.srcObject !== stream) cam.srcObject = stream;
+    $('msg').textContent = 'No remote feeds connected';
+    later(() => { if (mode === 'match' || mode === 'practice') $('msg').textContent = ''; }, 1400);
+    updateTacUI();
+    return;
+  }
+  if (!remoteFeedPeer) {
+    remoteFeedPeer = foeVids[0].dataset.id || 'remote';
+    cam.srcObject = foeVids[0].srcObject;
+  } else {
+    remoteFeedPeer = null;
+    if (stream) cam.srcObject = stream;
+  }
+  updateTacUI();
+}
+
+function drawHitDirArrow(w, h, now) {
+  if (now - hitDirAt > 750) return;
+  const cx = w / 2, cy = h / 2;
+  const rad = Math.min(w, h) * 0.22;
+  const alpha = clamp(1 - (now - hitDirAt) / 750, 0, 1);
+  g.save();
+  g.translate(cx, cy);
+  g.rotate(hitDirAngle);
+  g.globalAlpha = alpha * 0.9;
+  g.strokeStyle = '#ff173a';
+  g.lineWidth = 4;
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+  g.beginPath();
+  g.moveTo(rad - 10, -14);
+  g.lineTo(rad + 6, 0);
+  g.lineTo(rad - 10, 14);
+  g.stroke();
+  g.restore();
+}
+
 function drawSniperScope(w, h, target, now) {
   const cx = w / 2, cy = h / 2;
   const r = Math.min(w, h) * 0.43;
-  // Subtle scope breathing sway
-  const sx = cx + Math.sin(now * 0.0016) * 3.5;
-  const sy = cy + Math.cos(now * 0.0031) * 2.5;
+  // Subtle scope breathing sway (nearly frozen while breathHeld is active)
+  const swayMul = breathHeld ? 0.08 : 1;
+  const sx = cx + Math.sin(now * 0.0016) * 3.5 * swayMul;
+  const sy = cy + Math.cos(now * 0.0031) * 2.5 * swayMul;
   const targetObj = target ? seen.find(p => p.tid === target.tid) : (seen.length ? [...seen].sort((a, b) => b.bbox[3] - a.bbox[3])[0] : null);
   const estDist = targetObj ? estimateRangeMeters(targetObj) : null;
 
@@ -3324,29 +3456,35 @@ function drawGun(w, h) {
   g.scale(s * kickScale, s * kickScale);
   g.rotate((isLand ? -0.34 : -0.31) + recoil.rot + dip * 0.44);
 
+  const sk = curSkin();
+  const sSteel = sk.metal || GEO_PAT.steel || '#272932';
+  const sCarbon = sk.body || GEO_PAT.carbon || '#1f2026';
+  const sWood = sk.wood || GEO_PAT.walnut || '#4f2c1a';
+  const sAccent = sk.accent || '#ff173a';
+
   if (isSniper) {
-    // Tactical .338 Bolt-Action Sniper Chassis (procedural carbon & brushed steel)
-    box(-28, -50, 62, 150, GEO_PAT.carbon || '#1f2026', 10); // chassis stock
-    box(-32, -196, 64, 150, GEO_PAT.steel || '#272932', 5); // long action receiver
+    // Tactical .338 Bolt-Action Sniper Chassis (procedural carbon & brushed steel / skin)
+    box(-28, -50, 62, 150, sCarbon, 10); // chassis stock
+    box(-32, -196, 64, 150, sSteel, 5); // long action receiver
     // Straight box mag
     if (!(t > 0.18 && t < 0.72)) {
       box(-58, -166, 28, 76, '#15161c', 4);
-      g.fillStyle = '#ff173a'; g.fillRect(-52, -148, 16, 2.5);
+      g.fillStyle = sAccent; g.fillRect(-52, -148, 16, 2.5);
     }
     // Bolt handle + cycling animation
     const boltPull = recoil.bolt * 26;
     box(22, -138 + boltPull, 28, 10, '#a1a1aa', 4);
     box(44, -142 + boltPull, 12, 18, '#18181d', 5);
     // Long fluted barrel + suppressor
-    box(-20, -340, 40, 148, GEO_PAT.steel || '#2b2d37', 5);
+    box(-20, -340, 40, 148, sSteel, 5);
     box(-10, -452, 20, 118, '#52525b', 3);
-    box(-16, -502, 32, 56, GEO_PAT.carbon || '#15161c', 6); // heavy suppressor
-    g.fillStyle = '#ff173a'; g.fillRect(-15, -456, 30, 2.5);
+    box(-16, -502, 32, 56, sCarbon, 6); // heavy suppressor
+    g.fillStyle = sAccent; g.fillRect(-15, -456, 30, 2.5);
     // Variable optical scope tube mounted on rail
     box(-18, -226, 36, 106, '#0d0d12', 10);
     g.strokeStyle = 'rgba(255,255,255,.36)'; g.lineWidth = 1.6;
     g.strokeRect(-16, -222, 32, 98);
-    g.fillStyle = '#ff173a'; g.fillRect(-14, -182, 28, 3);
+    g.fillStyle = sAccent; g.fillRect(-14, -182, 28, 3);
     // Grip & gloves
     box(16, -104, 30, 74, '#16171d', 8);
     box(14, -92, 54, 52, '#24242b', 16);
@@ -3354,10 +3492,10 @@ function drawGun(w, h) {
     box(38, -60, 64, 175, '#111115', 20);
     box(-88, -252, 54, 340, '#111115', 22);
   } else {
-    // Iconic AKM 7.62x39mm (procedural walnut grain + stamped steel receiver)
-    box(-30, -48, 64, 146, GEO_PAT.walnut || '#4f2c1a', 10); // dark walnut stock
+    // Iconic AKM 7.62x39mm (procedural walnut grain + stamped steel receiver / skin)
+    box(-30, -48, 64, 146, sWood, 10); // dark walnut stock
     g.fillStyle = 'rgba(255,255,255,.1)'; g.fillRect(-24, -40, 3, 128);
-    box(-36, -192, 72, 148, GEO_PAT.steel || '#262830', 5); // stamped steel receiver
+    box(-36, -192, 72, 148, sSteel, 5); // stamped steel receiver
     g.fillStyle = 'rgba(255,255,255,.2)'; g.fillRect(-33, -186, 2.5, 134);
     // Reciprocating steel AKM bolt carrier
     box(18, -158, 18, 48, '#0c0c10', 3);
@@ -3365,7 +3503,7 @@ function drawGun(w, h) {
     // Curved iconic AKM 30-rd banana magazine
     if (!(t > 0.18 && t < 0.72)) {
       g.save();
-      g.fillStyle = GEO_PAT.carbon || '#1b1c22';
+      g.fillStyle = sCarbon;
       g.beginPath();
       g.moveTo(-36, -168);
       g.quadraticCurveTo(-86, -158, -94, -84);
@@ -3373,12 +3511,12 @@ function drawGun(w, h) {
       g.quadraticCurveTo(-50, -124, -26, -138);
       g.closePath();
       g.fill();
-      g.strokeStyle = 'rgba(255,23,58,.75)'; g.lineWidth = 2;
+      g.strokeStyle = sAccent; g.lineWidth = 2;
       g.beginPath(); g.moveTo(-78, -110); g.lineTo(-50, -102); g.stroke();
       g.restore();
     }
     // Lower walnut handguard + upper gas tube
-    box(-28, -326, 56, 136, GEO_PAT.walnut || '#5a321d', 6);
+    box(-28, -326, 56, 136, sWood, 6);
     for (let y = -312; y < -204; y += 26) box(-18, y, 36, 7, '#22130b', 2);
     box(-11, -392, 22, 70, '#3f3f46', 3); // 7.62 barrel + gas block
     // Iconic slanted AKM muzzle brake
@@ -3732,6 +3870,7 @@ function drawLoop() {
       // Composite 2-mip additive emissive bloom halos (zero shadowBlur!)
       compositeBloom(w, h);
       drawDmgNums();
+      drawHitDirArrow(w, h, now);
 
       // Subtle firing shock edge flash
       if (shotPulse > 0.05) {
@@ -3816,6 +3955,8 @@ function hud() {
   if (!m) return;
   if (playing && m.hp < shownHp) {
     hurtAt = Date.now();
+    hitDirAt = hurtAt;
+    hitDirAngle = Math.random() * Math.PI * 2;
     navigator.vibrate && navigator.vibrate(140);
     if (m.hp <= 0) {
       live = false;
@@ -4576,6 +4717,10 @@ $('bloomBtn').onclick = () => {
   updateTacUI();
 };
 $('recBtn').onclick = toggleRecordClip;
+$('skinBtn').onclick = cycleSkin;
+$('breathBtn').onclick = () => toggleBreath();
+$('flashBtn').onclick = () => { ensureAudio(); triggerFlashbang(); };
+$('remoteBtn').onclick = cycleRemoteFeed;
 $('orientBtn').onclick = cycleOrientation;
 
 applyInviteFromUrl();
@@ -4614,12 +4759,18 @@ window.addEventListener('keydown', e => {
   else if (k === 'e' || k === 'f') { ensureAudio(); toggleScope(); }
   else if (k === 'g') { geoOn = !geoOn; updateTacUI(); }
   else if (k === 'b') { bloomOn = !bloomOn; updateTacUI(); }
+  else if (k === 'k') { cycleSkin(); }
+  else if (k === 'x') { ensureAudio(); triggerFlashbang(); }
+  else if (k === 'shift') { toggleBreath(true); }
   else if (k === 'r') { ensureAudio(); reload(); }
   else if (e.code === 'Space' && !e.repeat) {
     e.preventDefault();
     ensureAudio();
     fire();
   }
+});
+window.addEventListener('keyup', e => {
+  if (e.key.toLowerCase() === 'shift' && breathHeld) toggleBreath(false);
 });
 
 window.addEventListener('contextmenu', e => {
