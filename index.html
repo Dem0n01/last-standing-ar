@@ -454,6 +454,29 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 .sbTable th{color:var(--muted);font-weight:600;text-align:left;padding:6px 4px;border-bottom:1px solid var(--line);font-size:10px;text-transform:uppercase;letter-spacing:.06em}
 .sbTable td{padding:8px 4px;border-bottom:1px solid rgba(255,255,255,.06);color:#fff}
 .sbTable tr.mvp td:first-child{color:#ff8fa3;font-weight:700}
+/* Killstreak Banner, Radial Quick-Wheel, Lobby Loadout & Career Stats */
+#banner{position:fixed;top:calc(env(safe-area-inset-top) + 64px);left:50%;transform:translateX(-50%) translateY(-8px);z-index:16;padding:6px 18px;border-radius:var(--r-pill);background:rgba(8,8,12,.92);border:1px solid var(--red);font-family:"Chakra Petch",sans-serif;font-size:13px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:#fff;pointer-events:none;opacity:0;transition:opacity .18s ease,transform .18s ease;white-space:nowrap}
+#banner.show{opacity:1;transform:translateX(-50%) translateY(0)}
+#banner.hs{border-color:#fff;color:#ff8fa3}
+#radialWheel{position:fixed;z-index:26;left:50%;bottom:calc(env(safe-area-inset-bottom) + 178px);transform:translateX(-50%);width:220px;height:132px;border-radius:110px 110px 24px 24px;background:rgba(8,8,12,.94);border:1px solid var(--line-hi);backdrop-filter:blur(22px);box-shadow:var(--shadow-glass);display:flex;align-items:flex-end;justify-content:center;gap:6px;padding:14px 10px 12px;pointer-events:auto}
+.rwItem{flex:1;min-height:42px;padding:6px 4px;border-radius:var(--r-sm);background:rgba(255,255,255,.06);border:1px solid var(--line);color:#fff;font-family:"Chakra Petch",sans-serif;font-size:10px;font-weight:700;text-align:center;display:flex;align-items:center;justify-content:center;user-select:none}
+.rwItem.hot{background:rgba(255,23,58,.46);border-color:#fff;transform:translateY(-4px)}
+.wepGrid{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-1)}
+.wepCard{text-align:left;padding:var(--s-2);border-radius:var(--r-md);background:rgba(12,12,18,.78);border:1px solid var(--line);display:flex;flex-direction:column;gap:6px;cursor:pointer}
+.wepCard.active{border-color:#ff173a;background:rgba(255,23,58,.14)}
+.wepName{font-family:"Chakra Petch",sans-serif;font-size:var(--t-sm);font-weight:700;color:#fff;display:flex;justify-content:space-between;align-items:center}
+.wepStat{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--muted)}
+.wepBar{flex:1;height:4px;background:rgba(255,255,255,.12);border-radius:2px;overflow:hidden}
+.wepBar i{display:block;height:100%;background:linear-gradient(90deg,var(--red),#fff)}
+.skinRow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.skinBtnPill{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 12px;border-radius:var(--r-pill);background:rgba(12,12,18,.8);border:1px solid var(--line);color:#fff;font-size:11px}
+.skinBtnPill.active{border-color:#fff;background:rgba(255,23,58,.28)}
+.skinSwatch{width:10px;height:10px;border-radius:50%;border:1px solid rgba(255,255,255,.6)}
+.careerGrid{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--s-1)}
+.careerStat{padding:var(--s-1);border-radius:var(--r-sm);background:rgba(12,12,18,.75);border:1px solid var(--line);text-align:center}
+.careerStat b{display:block;font-family:"Chakra Petch",sans-serif;font-size:var(--t-body);color:#fff}
+.careerStat span{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+#installBtn{min-height:34px;padding:0 14px;font-size:var(--t-micro);border-radius:var(--r-pill)}
 .hide{display:none!important}
 </style>
 <link rel="manifest" href="manifest.json">
@@ -507,9 +530,19 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
   <button id="bloomBtn" class="active">Bloom ON</button>
   <button id="recBtn">Rec Clip</button>
   <button id="remoteBtn">Feed: Cam</button>
+  <button id="reticleBtn">Ret: Cross</button>
   <button id="orientBtn">Auto View</button>
 </div>
 
+<div id="radialWheel" class="hide">
+  <div class="rwItem" data-rw="torch">Torch</div>
+  <div class="rwItem" data-rw="nv">NV</div>
+  <div class="rwItem" data-rw="zoom">Zoom</div>
+  <div class="rwItem" data-rw="flash">Flash</div>
+  <div class="rwItem" data-rw="scope">Scope</div>
+</div>
+
+<div id="banner"></div>
 <div id="killFeed"></div>
 <div id="flashBlind" class="hide" style="position:fixed;inset:0;z-index:20;background:#fff;pointer-events:none;opacity:0;transition:opacity .12s"></div>
 
@@ -675,7 +708,10 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
           <div class="acctSub" id="acctSub">Signed in</div>
         </div>
       </div>
-      <button type="button" id="logoutBtn" class="alt">Log Out</button>
+      <div style="display:flex;gap:8px;align-items:center">
+        <button type="button" id="installBtn" class="good hide">Install App</button>
+        <button type="button" id="logoutBtn" class="alt">Log Out</button>
+      </div>
     </div>
 
     <div class="heroInner">
@@ -684,7 +720,7 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
       <div class="heroMeta">
         <span class="pill">MoveNet Pose</span>
         <span class="pill">MobileNetV2 Re-ID</span>
-        <span class="pill">2–4 Players</span>
+        <span class="pill">2–8 Players</span>
       </div>
     </div>
   </header>
@@ -713,10 +749,45 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
       <button id="openScan">Scan Full Body</button>
     </section>
 
+    <section class="section" id="loadoutSection">
+      <div class="secHead">
+        <div>
+          <div class="label"><span class="stepNum">02</span> Arsenal</div>
+          <h2 class="secTitle">Loadout &amp; Skins</h2>
+        </div>
+      </div>
+      <div class="wepGrid">
+        <button type="button" class="wepCard active" id="pickAkm">
+          <div class="wepName"><span>AKM 7.62</span><span style="font-size:10px;color:#ff8fa3">AUTO</span></div>
+          <div class="wepStat"><span>DMG</span><span class="wepBar"><i style="width:45%"></i></span></div>
+          <div class="wepStat"><span>RPM</span><span class="wepBar"><i style="width:90%"></i></span></div>
+          <div class="wepStat"><span>VEL</span><span class="wepBar"><i style="width:65%"></i></span></div>
+        </button>
+        <button type="button" class="wepCard" id="pickSniper">
+          <div class="wepName"><span>SNIPER .338</span><span style="font-size:10px;color:#ff8fa3">3.0x</span></div>
+          <div class="wepStat"><span>DMG</span><span class="wepBar"><i style="width:100%"></i></span></div>
+          <div class="wepStat"><span>RPM</span><span class="wepBar"><i style="width:28%"></i></span></div>
+          <div class="wepStat"><span>VEL</span><span class="wepBar"><i style="width:100%"></i></span></div>
+        </button>
+      </div>
+      <div class="skinRow" id="lobbySkins">
+        <button type="button" class="skinBtnPill active" data-skin="0"><span class="skinSwatch" style="background:#272932"></span>Tact</button>
+        <button type="button" class="skinBtnPill" data-skin="1"><span class="skinSwatch" style="background:#ff173a"></span>Crimson</button>
+        <button type="button" class="skinBtnPill" data-skin="2"><span class="skinSwatch" style="background:#c89b3c"></span>Gold</button>
+        <button type="button" class="skinBtnPill" data-skin="3"><span class="skinSwatch" style="background:#e4e4e7"></span>Chrome</button>
+      </div>
+      <div class="careerGrid" id="careerGrid">
+        <div class="careerStat"><b id="stWins">0</b><span>Wins</span></div>
+        <div class="careerStat"><b id="stKos">0</b><span>KOs</span></div>
+        <div class="careerStat"><b id="stHeads">0</b><span>Headshots</span></div>
+        <div class="careerStat"><b id="stLong">--</b><span>Longest</span></div>
+      </div>
+    </section>
+
     <section class="section" id="connectSection">
       <div class="secHead">
         <div>
-          <div class="label"><span class="stepNum">02</span> Deploy</div>
+          <div class="label"><span class="stepNum">03</span> Deploy</div>
           <h2 class="secTitle">Play or Practice</h2>
         </div>
       </div>
@@ -882,6 +953,32 @@ let activeSkinIdx = (() => {
   } catch { return 0; }
 })();
 const curSkin = () => SKINS[activeSkinIdx] || SKINS[0];
+const RETICLES = [
+  { id: 'cross', label: 'Cross' },
+  { id: 'dot', label: 'Dot' },
+  { id: 'ring', label: 'Ring' },
+  { id: 'chevron', label: 'Chev' }
+];
+let activeReticleIdx = (() => {
+  try {
+    const v = parseInt(localStorage.getItem('lsar_reticle_idx') || '0', 10);
+    return Number.isFinite(v) && v >= 0 && v < RETICLES.length ? v : 0;
+  } catch { return 0; }
+})();
+const curReticle = () => RETICLES[activeReticleIdx] || RETICLES[0];
+let breathStamina = 1, scopeEase = 0, streakCount = 0, lastKoAt = 0, deferredInstallPrompt = null;
+const CAREER_KEY = 'lsar_career_v1';
+let careerStats = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(CAREER_KEY) || '{}');
+    return {
+      wins: Number(raw.wins) || 0,
+      kos: Number(raw.kos) || 0,
+      heads: Number(raw.heads) || 0,
+      longest: Number(raw.longest) || 0
+    };
+  } catch { return { wins: 0, kos: 0, heads: 0, longest: 0 }; }
+})();
 let lastShot = 0, flash = 0, shotPulse = 0, hitAt = 0, hurtAt = 0, zoneText = '', shownHp = 100;
 let shotFeedback = '', shotFeedbackAt = 0;
 let held = null, timers = [], scanTimer = null, scanCountdown = 0, capturing = false;
@@ -1159,8 +1256,54 @@ function updateTacUI() {
     rmb.textContent = remoteFeedPeer ? 'Feed: Remote' : 'Feed: Cam';
     rmb.classList.toggle('active', Boolean(remoteFeedPeer));
   }
+  const retb = $('reticleBtn');
+  if (retb) retb.textContent = 'Ret: ' + curReticle().label;
   cam.classList.toggle('nv', nvOn);
   $('screenFlash').classList.toggle('hide', !(torchOn && !hwTorch && (mode === 'scan' || mode === 'match' || mode === 'practice')));
+  updateLoadoutUI();
+}
+
+function updateLoadoutUI() {
+  const ak = $('pickAkm'), sn = $('pickSniper');
+  if (ak) ak.classList.toggle('active', activeWeapon === 'akm');
+  if (sn) sn.classList.toggle('active', activeWeapon === 'sniper');
+  document.querySelectorAll('#lobbySkins [data-skin]').forEach(b => {
+    b.classList.toggle('active', Number(b.dataset.skin) === activeSkinIdx);
+  });
+}
+
+function syncCareerUI() {
+  const w = $('stWins'), k = $('stKos'), h = $('stHeads'), l = $('stLong');
+  if (w) w.textContent = String(careerStats.wins);
+  if (k) k.textContent = String(careerStats.kos);
+  if (h) h.textContent = String(careerStats.heads);
+  if (l) l.textContent = careerStats.longest ? `${careerStats.longest}m` : '--';
+}
+
+function bumpCareer({ wins = 0, kos = 0, heads = 0, longest = 0 }) {
+  careerStats.wins += wins;
+  careerStats.kos += kos;
+  careerStats.heads += heads;
+  if (longest > careerStats.longest) careerStats.longest = longest;
+  try { localStorage.setItem(CAREER_KEY, JSON.stringify(careerStats)); } catch {}
+  syncCareerUI();
+}
+
+function cycleReticle() {
+  activeReticleIdx = (activeReticleIdx + 1) % RETICLES.length;
+  try { localStorage.setItem('lsar_reticle_idx', String(activeReticleIdx)); } catch {}
+  updateTacUI();
+}
+
+let bannerTimer = null;
+function showBanner(text, isHead = false) {
+  const b = $('banner');
+  if (!b) return;
+  b.textContent = text;
+  b.classList.toggle('hs', Boolean(isHead));
+  b.classList.add('show');
+  clearTimeout(bannerTimer);
+  bannerTimer = setTimeout(() => b.classList.remove('show'), 1900);
 }
 
 function switchWeapon(nextId) {
@@ -1168,6 +1311,7 @@ function switchWeapon(nextId) {
   if (!WEAPONS[target] || target === activeWeapon) return;
   stopFire();
   ammoByWeapon[activeWeapon] = ammo;
+  breathHeld = false;
   if (scoped) {
     scoped = false;
     applyZoom(preScopeZoom).catch(() => {});
@@ -1187,17 +1331,19 @@ function switchWeapon(nextId) {
 
 function toggleScope(force) {
   if (activeWeapon !== 'sniper') {
-    if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); updateTacUI(); }
+    if (scoped) { scoped = false; breathHeld = false; applyZoom(preScopeZoom).catch(() => {}); updateTacUI(); }
     return;
   }
   const next = typeof force === 'boolean' ? force : !scoped;
   if (next === scoped) return;
   scoped = next;
   if (scoped) {
+    scopeEase = 0.72;
     preScopeZoom = zoomLevel;
     applyZoom(WEAPONS.sniper.scopeZoom).catch(() => {});
     beep(920, 0.035, 'sine', 0.05);
   } else {
+    breathHeld = false;
     applyZoom(preScopeZoom).catch(() => {});
   }
   updateTacUI();
@@ -3236,6 +3382,12 @@ function resolveBulletImpact(b) {
       pracTargetHp.set(key, 0);
       beep(980, 0.12, 'triangle', 0.12);
       pushKillFeed('You', 'Target', wep.label, isHead, b.distM);
+      const nowMs = Date.now();
+      streakCount = (nowMs - lastKoAt < 6500) ? streakCount + 1 : 1;
+      lastKoAt = nowMs;
+      const bTxt = streakCount >= 3 ? `UNSTOPPABLE ×${streakCount}` : streakCount === 2 ? 'DOUBLE KO' : (isHead ? `HEADSHOT • ${b.distM}m` : `ELIMINATED • ${b.distM}m`);
+      showBanner(bTxt, isHead);
+      bumpCareer({ kos: 1, heads: isHead ? 1 : 0, longest: b.distM });
       $('msg').textContent = `${isHead ? 'HEADSHOT ' : ''}KO • ${b.distM}m`;
       later(() => {
         pracTargetHp.set(key, CONFIG.hp);
@@ -3243,9 +3395,11 @@ function resolveBulletImpact(b) {
       }, 950);
     } else {
       pracTargetHp.set(key, next);
+      if (isHead) showBanner(`HEADSHOT • ${b.distM}m`, true);
     }
     updatePracticeHud();
   } else {
+    if (isHead) showBanner(`HEADSHOT • ${b.distM}m`, true);
     if (isHost) hostApplyHit(peer.id, t.id, t.z, wep.id, b.distM);
     else conns.host && conns.host.open && conns.host.send({ t: 'hit', id: t.id, z: t.z, w: wep.id, d: b.distM });
   }
@@ -3414,24 +3568,34 @@ function drawSniperScope(w, h, target, now) {
     return;
   }
 
+  // Update breath-hold stamina & smooth scope-in ease
+  if (breathHeld) {
+    breathStamina = Math.max(0, breathStamina - 0.0065);
+    if (breathStamina === 0) { breathHeld = false; updateTacUI(); }
+  } else {
+    breathStamina = Math.min(1, breathStamina + 0.0045);
+  }
+  scopeEase += (1 - scopeEase) * 0.22;
+  const rEase = r * scopeEase;
+
   // Deep black vignette mask around circular scope lens (fast even-odd fill)
   g.save();
   g.beginPath();
   g.rect(0, 0, w, h);
-  g.arc(cx, cy, r, 0, Math.PI * 2, true);
+  g.arc(cx, cy, rEase, 0, Math.PI * 2, true);
   g.fillStyle = 'rgba(0,0,0,.96)';
   g.fill('evenodd');
 
   // Crisp lens bezel ring
   g.strokeStyle = 'rgba(255,255,255,.32)';
   g.lineWidth = 4;
-  g.beginPath(); g.arc(cx, cy, r + 2, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.arc(cx, cy, rEase + 2, 0, Math.PI * 2); g.stroke();
   g.strokeStyle = target ? '#ff173a' : 'rgba(255,255,255,.78)';
   g.lineWidth = 1.6;
-  g.beginPath(); g.arc(cx, cy, r, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.arc(cx, cy, rEase, 0, Math.PI * 2); g.stroke();
 
   // Clip reticle cleanly inside optical glass
-  g.beginPath(); g.arc(cx, cy, r - 2, 0, Math.PI * 2); g.clip();
+  g.beginPath(); g.arc(cx, cy, rEase - 2, 0, Math.PI * 2); g.clip();
 
   // Subtle horizontal & vertical hairlines
   g.strokeStyle = 'rgba(255,255,255,.68)';
@@ -3473,6 +3637,15 @@ function drawSniperScope(w, h, target, now) {
     g.fillText(label + 'm', sx + 14, ty + 3);
   }
 
+  // Breath-hold stamina arc around center dot
+  if (breathHeld || breathStamina < 0.99) {
+    g.strokeStyle = breathHeld ? '#ffffff' : 'rgba(255,255,255,.35)';
+    g.lineWidth = 2.2;
+    g.beginPath();
+    g.arc(sx, sy, 15, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * breathStamina);
+    g.stroke();
+  }
+
   // Center illuminated crimson/white precision dot
   g.fillStyle = target ? '#ff173a' : '#ff3b5c';
   g.beginPath(); g.arc(sx, sy, target ? 3.5 : 2.6, 0, Math.PI * 2); g.fill();
@@ -3481,16 +3654,67 @@ function drawSniperScope(w, h, target, now) {
   bloomCircle(sx, sy, target ? 13 : 9, '#ff173a', target ? 0.92 : 0.65);
   bloomCircle(sx, sy, 4.5, '#ffffff', 0.85);
 
-  // Rangefinder & chamber status readout inside scope
+  // Rangefinder, MIL elevation & chamber status readout inside scope
   g.font = 'bold 11px "Chakra Petch", sans-serif';
   g.textAlign = 'center';
   g.fillStyle = target ? '#ff3b5c' : '#ffffff';
-  g.fillText(estDist ? `RANGE ${estDist}m` : 'RANGE ---', cx, cy - r * 0.72);
-  const statusTxt = reloading ? 'RELOADING' : (now < cyclingUntil ? 'CYCLING BOLT…' : (ammo === 0 ? 'EMPTY' : `3.0x • ${target ? target.z.toUpperCase() : 'READY'}`));
+  const elevMil = estDist ? ((estDist / 25) * 0.6).toFixed(1) : '0.0';
+  g.fillText(estDist ? `RANGE ${estDist}m • ELEV +${elevMil} MIL` : 'RANGE ---', cx, cy - r * 0.72);
+  const statusTxt = reloading ? 'RELOADING' : (now < cyclingUntil ? 'CYCLING BOLT…' : (ammo === 0 ? 'EMPTY' : `${zoomLevel.toFixed(1)}x • ${breathHeld ? 'STEADY' : (target ? target.z.toUpperCase() : 'READY')}`));
   g.fillStyle = (reloading || now < cyclingUntil || ammo === 0) ? '#ff8fa3' : 'rgba(255,255,255,.82)';
   g.fillText(statusTxt, cx, cy + r * 0.78);
   g.textAlign = 'left';
   g.restore();
+}
+
+function drawReticle(cx, cy, gap, target) {
+  const modeR = curReticle().id;
+  const col = target ? '#ff173a' : '#ffffff';
+  if (modeR === 'dot') {
+    if (target) bloomCircle(cx, cy, 8, '#ff173a', 0.7);
+    g.fillStyle = col;
+    g.beginPath(); g.arc(cx, cy, target ? 4.2 : 3.2, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.arc(cx, cy, 1.4, 0, Math.PI * 2); g.fill();
+    return;
+  }
+  if (modeR === 'ring') {
+    const rad = gap + 4;
+    if (target) bloomRing(cx, cy, rad, 5, '#ff173a', 0.65);
+    g.strokeStyle = col;
+    g.lineWidth = target ? 2.4 : 1.8;
+    g.beginPath(); g.arc(cx, cy, rad, 0, Math.PI * 2); g.stroke();
+    g.fillStyle = target ? '#ff173a' : '#ffffff';
+    g.beginPath(); g.arc(cx, cy, 2, 0, Math.PI * 2); g.fill();
+    return;
+  }
+  if (modeR === 'chevron') {
+    g.strokeStyle = col;
+    g.lineWidth = target ? 2.8 : 2.2;
+    g.lineCap = 'round';
+    g.beginPath();
+    g.moveTo(cx - 11, cy + 7); g.lineTo(cx, cy - 4); g.lineTo(cx + 11, cy + 7);
+    g.stroke();
+    if (target) bloomLine(cx - 11, cy + 7, cx + 11, cy + 7, 5, '#ff173a', 0.55);
+    return;
+  }
+  // Default 'cross'
+  g.beginPath();
+  for (const [a, b] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+    g.moveTo(cx + a * gap, cy + b * gap);
+    g.lineTo(cx + a * (gap + 13), cy + b * (gap + 13));
+  }
+  if (target) {
+    g.strokeStyle = 'rgba(255,23,58,.36)';
+    g.lineWidth = 6.5;
+    g.stroke();
+    for (const [a, b] of [[1,0],[-1,0],[0,1],[0,-1]]) {
+      bloomLine(cx + a * gap, cy + b * gap, cx + a * (gap + 13), cy + b * (gap + 13), 5.5, '#ff173a', 0.65);
+    }
+  }
+  g.strokeStyle = col;
+  g.lineWidth = target ? 2.6 : 2;
+  g.stroke();
 }
 
 function drawGun(w, h) {
@@ -3863,26 +4087,10 @@ function drawLoop() {
       if (scoped) {
         drawSniperScope(w, h, target, now);
       } else {
-        // Crosshair with fast double-stroke glow (zero shadowBlur lag)
         const gap = 10 + recoil.z * 24;
-        g.beginPath();
-        for (const [a, b] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-          g.moveTo(cx + a * gap, cy + b * gap);
-          g.lineTo(cx + a * (gap + 13), cy + b * (gap + 13));
-        }
+        drawReticle(cx, cy, gap, target);
         if (target) {
-          g.strokeStyle = 'rgba(255,23,58,.36)';
-          g.lineWidth = 6.5;
-          g.stroke();
-          for (const [a, b] of [[1,0],[-1,0],[0,1],[0,-1]]) {
-            bloomLine(cx + a * gap, cy + b * gap, cx + a * (gap + 13), cy + b * (gap + 13), 5.5, '#ff173a', 0.65);
-          }
-        }
-        g.strokeStyle = target ? '#ff173a' : '#ffffff';
-        g.lineWidth = target ? 2.6 : 2;
-        g.stroke();
-        if (target) {
-          const td = targetObj ? ` • ${estimateRangeMeters(targetObj)}m` : '';
+          const td = targetObj ? ` • ${targetObj.distM || estimateRangeMeters(targetObj)}m` : '';
           g.fillStyle = target.z === 'head' ? '#ffffff' : '#ff3b5c';
           g.font = 'bold 11px sans-serif';
           g.textAlign = 'center';
@@ -4114,8 +4322,16 @@ function endMatch(winner, stats) {
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   updateTacUI();
+  const myId = peer && peer.id;
+  const mySt = myId ? matchStats.get(myId) : null;
+  bumpCareer({
+    wins: winner && winner === myId ? 1 : 0,
+    kos: mySt ? mySt.kills : 0,
+    heads: mySt ? mySt.heads : 0,
+    longest: mySt ? mySt.longest : 0
+  });
   const w = players.find(p => p.id === winner);
-  $('msg').textContent = winner === (peer && peer.id) ? 'You win!' : `${w ? w.name : 'Nobody'} wins`;
+  $('msg').textContent = winner === myId ? 'You win!' : `${w ? w.name : 'Nobody'} wins`;
   showScoreboard(winner);
 }
 
@@ -4695,6 +4911,8 @@ function enterLobby(user, rememberedProfile = null) {
   applyProfileToUI(rememberedProfile);
   $('authScreen').classList.add('hide');
   $('lobby').classList.remove('hide');
+  syncCareerUI();
+  updateLoadoutUI();
   setAuthError('');
 }
 
@@ -4845,12 +5063,90 @@ $('skinBtn').onclick = cycleSkin;
 $('breathBtn').onclick = () => toggleBreath();
 $('flashBtn').onclick = () => { ensureAudio(); triggerFlashbang(); };
 $('remoteBtn').onclick = cycleRemoteFeed;
-$('gearBtn').onclick = () => {
+$('reticleBtn').onclick = cycleReticle;
+$('pickAkm').onclick = () => { ensureAudio(); switchWeapon('akm'); };
+$('pickSniper').onclick = () => { ensureAudio(); switchWeapon('sniper'); };
+document.querySelectorAll('#lobbySkins [data-skin]').forEach(btn => {
+  btn.onclick = () => {
+    activeSkinIdx = Number(btn.dataset.skin) || 0;
+    try { localStorage.setItem('lsar_skin_idx', String(activeSkinIdx)); } catch {}
+    updateTacUI();
+  };
+});
+
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+  const ib = $('installBtn');
+  if (ib) ib.classList.remove('hide');
+});
+$('installBtn').onclick = async () => {
+  if (!deferredInstallPrompt) return;
+  try {
+    deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice;
+  } catch {}
+  deferredInstallPrompt = null;
+  $('installBtn').classList.add('hide');
+};
+
+// Press-and-hold Gear for Radial Quick-Wheel, or quick-tap for full Gear drawer
+let rwTimer = null, rwOpen = false, rwHot = null;
+const rwAction = act => {
+  if (act === 'torch') applyTorch(!torchOn);
+  else if (act === 'nv') { nvOn = !nvOn; updateTacUI(); }
+  else if (act === 'zoom') {
+    if (scoped) toggleScope(false);
+    else applyZoom(ZOOM_STEPS[(ZOOM_STEPS.indexOf(zoomLevel) + 1) % ZOOM_STEPS.length]);
+  } else if (act === 'flash') { ensureAudio(); triggerFlashbang(); }
+  else if (act === 'scope') {
+    if (activeWeapon !== 'sniper') switchWeapon('sniper');
+    toggleScope();
+  }
+};
+const closeRadial = () => {
+  clearTimeout(rwTimer);
+  rwTimer = null;
+  rwOpen = false;
+  rwHot = null;
+  $('radialWheel').classList.add('hide');
+  document.querySelectorAll('#radialWheel .rwItem').forEach(el => el.classList.remove('hot'));
+};
+$('gearBtn').onpointerdown = e => {
+  try { e.target.setPointerCapture(e.pointerId); } catch {}
+  clearTimeout(rwTimer);
+  rwTimer = setTimeout(() => {
+    rwOpen = true;
+    $('gearDrawer').classList.add('hide');
+    $('tunePanel').classList.add('hide');
+    $('radialWheel').classList.remove('hide');
+  }, 260);
+};
+$('gearBtn').onpointermove = e => {
+  if (!rwOpen) return;
+  let picked = null;
+  document.querySelectorAll('#radialWheel .rwItem').forEach(el => {
+    const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    const hit = r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    el.classList.toggle('hot', Boolean(hit));
+    if (hit) picked = el.dataset.rw;
+  });
+  rwHot = picked;
+};
+$('gearBtn').onpointerup = () => {
+  if (rwOpen) {
+    const act = rwHot;
+    closeRadial();
+    if (act) rwAction(act);
+    return;
+  }
+  clearTimeout(rwTimer);
   const gd = $('gearDrawer');
   const open = gd.classList.toggle('hide') === false;
   $('gearBtn').classList.toggle('active', open);
   if (open) $('tunePanel').classList.add('hide');
 };
+$('gearBtn').onpointercancel = closeRadial;
 $('orientBtn').onclick = cycleOrientation;
 
 applyInviteFromUrl();
