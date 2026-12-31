@@ -340,8 +340,8 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 .bar i{display:block;height:100%;width:100%;background:linear-gradient(90deg,var(--red),#fff);transition:width .15s ease}
 #topRight{text-align:right;display:flex;flex-direction:column;align-items:flex-end;gap:var(--s-0)}
 #left{font-size:var(--t-body);font-weight:700;color:#fff;text-shadow:0 1px 4px #000}
-#reidBadge{font-size:var(--t-micro);letter-spacing:.08em;text-transform:uppercase;background:var(--glass-1);border:1px solid var(--line-red);padding:4px var(--s-1);border-radius:var(--r-pill);color:#ffd6dc;backdrop-filter:blur(10px)}
-#telemetry{font-size:var(--t-micro);letter-spacing:.04em;background:var(--glass-1);border:1px solid var(--line);padding:4px var(--s-1);border-radius:var(--r-pill);color:#fff;font-variant-numeric:tabular-nums;backdrop-filter:blur(10px)}
+#reidBadge{font-size:var(--t-micro);letter-spacing:.08em;text-transform:uppercase;background:rgba(12,6,10,.82);border:1px solid var(--line-red);padding:4px var(--s-1);border-radius:var(--r-pill);color:#ffd6dc}
+#telemetry{font-size:var(--t-micro);letter-spacing:.04em;background:rgba(8,8,12,.82);border:1px solid var(--line);padding:4px var(--s-1);border-radius:var(--r-pill);color:#fff;font-variant-numeric:tabular-nums}
 #tuneBtn{min-height:24px;padding:0 12px;font-size:var(--t-micro);border-radius:var(--r-pill)}
 
 /* Combat triggers (88px 8-pt touch targets) */
@@ -379,12 +379,11 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 #practiceBar button,#tacBar button,#gearDrawer button{
   min-height:var(--s-4);padding:0 12px;border-radius:var(--r-pill);
   font-size:var(--t-micro);letter-spacing:.06em;
-  background:var(--glass-1);color:#fff;border:1px solid var(--line-hi);
-  backdrop-filter:blur(12px);box-shadow:var(--spec-top);white-space:nowrap;
+  background:rgba(10,10,15,.84);color:#fff;border:1px solid var(--line-hi);
+  white-space:nowrap;
 }
 #practiceBar button.active,#tacBar button.active,#gearDrawer button.active{
-  background:rgba(255,23,58,.34);border-color:#fff;color:#fff;
-  box-shadow:0 0 14px rgba(255,23,58,.65),var(--spec-top);
+  background:rgba(255,23,58,.42);border-color:#fff;color:#fff;
 }
 #tacBar{
   position:fixed;z-index:6;left:50%;transform:translateX(-50%);
@@ -440,8 +439,8 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 }
 
 /* Kill feed, MVP scoreboard & Record Clip styles */
-#killFeed{position:fixed;top:calc(env(safe-area-inset-top) + 74px);right:var(--s-2);z-index:12;display:flex;flex-direction:column;gap:6px;pointer-events:none;max-width:min(72vw,280px)}
-.kfItem{background:rgba(5,5,8,.84);border:1px solid var(--line);border-left:3px solid var(--red);border-radius:var(--r-sm);padding:5px 10px;font-size:11px;font-family:"Chakra Petch",sans-serif;letter-spacing:.03em;color:#fff;backdrop-filter:blur(8px);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#killFeed{position:fixed;top:calc(env(safe-area-inset-top) + 108px);right:var(--s-2);z-index:12;display:flex;flex-direction:column;gap:6px;pointer-events:none;max-width:min(72vw,280px)}
+.kfItem{background:rgba(5,5,8,.88);border:1px solid var(--line);border-left:3px solid var(--red);border-radius:var(--r-sm);padding:5px 10px;font-size:11px;font-family:"Chakra Petch",sans-serif;letter-spacing:.03em;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .kfItem.hs{border-left-color:#fff;color:#fff}
 .kfItem b{color:#ff8fa3}
 #recBtn.rec{background:var(--red)!important;border-color:#ff8fa3!important;color:#fff!important;animation:recPulse 1s ease-in-out infinite}
@@ -1315,6 +1314,10 @@ async function startCamera(nextFacing = facing) {
   }
 }
 
+function ensureDrawLoop() {
+  if (!drawRunning) { drawRunning = true; drawLoop(); }
+}
+
 async function ensureModels() {
   if (!poseModel && !cocoModel) {
     say('Loading full-body pose detection…');
@@ -1357,7 +1360,7 @@ async function ensureModels() {
       });
   }
   if (!detectRunning) { detectRunning = true; detectLoop(); }
-  if (!drawRunning) { drawRunning = true; drawLoop(); }
+  ensureDrawLoop();
 }
 
 /* =========================
@@ -1838,7 +1841,7 @@ function getCandidatePlayers() {
 async function detectLoop() {
   const now = Date.now();
   const active = mode === 'scan' || mode === 'match' || mode === 'practice';
-  if (active && cam.videoWidth > 0 && stream && stream.active) {
+  if (active && cam.videoWidth > 0 && cam.srcObject) {
     const t0 = performance.now();
     try {
       const raw = await detectPeople();
@@ -1858,6 +1861,7 @@ async function detectLoop() {
           parts: getBodyParts(p),
           app: app || { regions: {}, dom: {}, ratios: null },
           tid,
+          distM: estimateRangeMeters(p),
           rawBest: 0
         };
       });
@@ -1987,7 +1991,8 @@ async function detectLoop() {
       console.warn('detect error', e);
     }
   }
-  setTimeout(detectLoop, mode === 'scan' ? 16 : 4);
+  const yieldMs = !active ? 180 : (mode === 'scan' ? 20 : clamp(Math.round(detMs * 0.45), 18, 48));
+  setTimeout(detectLoop, yieldMs);
 }
 
 /* =========================
@@ -2292,7 +2297,7 @@ const GEO_LIB = {
 const projX = new Float32Array(32);
 const projY = new Float32Array(32);
 
-function drawWireMesh3D(geo, cx, cy, scale, rx, ry, rz, strokeCol, lineW = 1.2, alpha = 1) {
+function appendWireMesh3D(geo, cx, cy, scale, rx, ry, rz) {
   const v = geo.verts, e = geo.edges;
   const n = (v.length / 3) | 0;
   const sx = Math.sin(rx), cxr = Math.cos(rx);
@@ -2300,29 +2305,29 @@ function drawWireMesh3D(geo, cx, cy, scale, rx, ry, rz, strokeCol, lineW = 1.2, 
   const sz = Math.sin(rz), czr = Math.cos(rz);
   for (let i = 0; i < n; i++) {
     const x0 = v[i * 3], y0 = v[i * 3 + 1], z0 = v[i * 3 + 2];
-    // Rotate X
     const y1 = y0 * cxr - z0 * sx;
     const z1 = y0 * sx + z0 * cxr;
-    // Rotate Y
     const x2 = x0 * cyr + z1 * sy;
     const z2 = -x0 * sy + z1 * cyr;
-    // Rotate Z
     const x3 = x2 * czr - y1 * sz;
     const y3 = x2 * sz + y1 * czr;
-    // Lightweight perspective divide
     const persp = 4.2 / (4.2 + z2 * 0.65);
     projX[i] = cx + x3 * scale * persp;
     projY[i] = cy + y3 * scale * persp;
   }
-  g.globalAlpha = alpha;
-  g.strokeStyle = strokeCol;
-  g.lineWidth = lineW;
-  g.beginPath();
   for (let i = 0; i < e.length; i += 2) {
     const a = e[i], b = e[i + 1];
     g.moveTo(projX[a], projY[a]);
     g.lineTo(projX[b], projY[b]);
   }
+}
+
+function drawWireMesh3D(geo, cx, cy, scale, rx, ry, rz, strokeCol, lineW = 1.2, alpha = 1) {
+  g.globalAlpha = alpha;
+  g.strokeStyle = strokeCol;
+  g.lineWidth = lineW;
+  g.beginPath();
+  appendWireMesh3D(geo, cx, cy, scale, rx, ry, rz);
   g.stroke();
 }
 
@@ -2779,54 +2784,76 @@ function drawProceduralRangeGrid(w, h, now) {
   // Distance arcs + instanced 3D ground hex pylons (10m, 20m, 30m, 40m)
   g.font = 'bold 9px "Chakra Petch", sans-serif';
   g.textAlign = 'left';
+  g.lineWidth = 1;
+  // Batch far white pylons (idx 1..3) into a single stroke call
+  g.strokeStyle = 'rgba(255,255,255,.32)';
+  g.beginPath();
+  for (let idx = 1; idx < BEACON_DIST.length; idx++) {
+    const dist = BEACON_DIST[idx];
+    const t = clamp(1 / (0.65 + (dist / 12) / zScale), 0.08, 0.96);
+    const y = horizonY + spanY * Math.pow(t, 1.38);
+    const halfW = w * (0.14 + t * 0.52);
+    const pScale = 4.5 + t * 8.5;
+    const rotY = now * 0.001 + idx * 0.8;
+    g.moveTo(cx - halfW, y); g.lineTo(cx + halfW, y);
+    appendWireMesh3D(GEO_LIB.pylon, cx - halfW, y - pScale, pScale, 0.18, rotY, 0);
+    appendWireMesh3D(GEO_LIB.pylon, cx + halfW, y - pScale, pScale, 0.18, -rotY, 0);
+  }
+  g.stroke();
+  // Near 10m crimson band + pylons
+  {
+    const t0 = clamp(1 / (0.65 + (BEACON_DIST[0] / 12) / zScale), 0.08, 0.96);
+    const y0 = horizonY + spanY * Math.pow(t0, 1.38);
+    const hw0 = w * (0.14 + t0 * 0.52);
+    const ps0 = 4.5 + t0 * 8.5;
+    const r0 = now * 0.001;
+    g.strokeStyle = 'rgba(255,23,58,.42)';
+    g.lineWidth = 1.2;
+    g.beginPath();
+    g.moveTo(cx - hw0, y0); g.lineTo(cx + hw0, y0);
+    appendWireMesh3D(GEO_LIB.pylon, cx - hw0, y0 - ps0, ps0, 0.18, r0, 0);
+    appendWireMesh3D(GEO_LIB.pylon, cx + hw0, y0 - ps0, ps0, 0.18, -r0, 0);
+    g.stroke();
+  }
   for (let idx = 0; idx < BEACON_DIST.length; idx++) {
     const dist = BEACON_DIST[idx];
     const t = clamp(1 / (0.65 + (dist / 12) / zScale), 0.08, 0.96);
     const y = horizonY + spanY * Math.pow(t, 1.38);
     const halfW = w * (0.14 + t * 0.52);
-    const isNear = idx === 0;
-    g.strokeStyle = isNear ? 'rgba(255,23,58,.24)' : `rgba(255,255,255,${(0.06 + t * 0.12).toFixed(3)})`;
-    g.lineWidth = isNear ? 1.2 : 1;
-    g.beginPath();
-    g.moveTo(cx - halfW, y);
-    g.lineTo(cx + halfW, y);
-    g.stroke();
-
-    // Left & right instanced 3D hexagonal range pylons
-    const pScale = 4.5 + t * 8.5;
-    const rotY = now * 0.001 + idx * 0.8;
-    const pCol = isNear ? '#ff173a' : 'rgba(255,255,255,.65)';
-    drawWireMesh3D(GEO_LIB.pylon, cx - halfW, y - pScale * 1.0, pScale, 0.18, rotY, 0, pCol, 1.0, 0.3 + t * 0.32);
-    drawWireMesh3D(GEO_LIB.pylon, cx + halfW, y - pScale * 1.0, pScale, 0.18, -rotY, 0, pCol, 1.0, 0.3 + t * 0.32);
-    g.globalAlpha = 0.35 + t * 0.4;
-    g.fillStyle = isNear ? '#ff8fa3' : '#d4d4d8';
+    g.fillStyle = idx === 0 ? 'rgba(255,143,163,.75)' : 'rgba(212,212,216,.55)';
     g.fillText(`${dist}m`, cx - halfW + 8, y - 4);
   }
-  g.globalAlpha = 1;
   g.restore();
 }
 
 function drawAmbientMotes3D(w, h, now) {
   if (!geoOn || scoped) return;
-  g.save();
   const px = recoil.camX * 0.8, py = recoil.camY * 0.8;
+  g.save();
+  g.lineWidth = 0.9;
+  // Pass 1: all white motes in 1 draw call
+  g.strokeStyle = 'rgba(255,255,255,.16)';
+  g.beginPath();
   for (let i = 0; i < MOTE_CAP; i++) {
-    const ph = motePool.phase[i];
-    const d = motePool.depth[i];
+    if (i % 4 === 0) continue;
+    const ph = motePool.phase[i], d = motePool.depth[i];
     const driftY = ((now * 0.000018 * motePool.spd[i] + ph * 0.15) % 1);
     const x = motePool.nx[i] * w + Math.sin(now * 0.0007 * motePool.spd[i] + ph) * 14 * d + px * d;
     const y = (1 - driftY) * h * 0.88 + h * 0.05 + py * d;
-    const alpha = (0.09 + d * 0.18) * Math.sin(driftY * Math.PI);
-    if (alpha < 0.025) continue;
-    drawWireMesh3D(
-      GEO_LIB.octa, x, y,
-      motePool.scale[i] * (0.65 + d * 0.55),
-      now * 0.0011 + ph, now * 0.0016 + ph, 0,
-      i % 4 === 0 ? '#ff173a' : '#ffffff',
-      0.9, alpha
-    );
+    appendWireMesh3D(GEO_LIB.octa, x, y, motePool.scale[i] * (0.65 + d * 0.55), now * 0.0011 + ph, now * 0.0016 + ph, 0);
   }
-  g.globalAlpha = 1;
+  g.stroke();
+  // Pass 2: all crimson motes in 1 draw call
+  g.strokeStyle = 'rgba(255,23,58,.24)';
+  g.beginPath();
+  for (let i = 0; i < MOTE_CAP; i += 4) {
+    const ph = motePool.phase[i], d = motePool.depth[i];
+    const driftY = ((now * 0.000018 * motePool.spd[i] + ph * 0.15) % 1);
+    const x = motePool.nx[i] * w + Math.sin(now * 0.0007 * motePool.spd[i] + ph) * 14 * d + px * d;
+    const y = (1 - driftY) * h * 0.88 + h * 0.05 + py * d;
+    appendWireMesh3D(GEO_LIB.octa, x, y, motePool.scale[i] * (0.65 + d * 0.55), now * 0.0011 + ph, now * 0.0016 + ph, 0);
+  }
+  g.stroke();
   g.restore();
 }
 
@@ -3293,15 +3320,7 @@ function toggleBreath(force) {
   updateTacUI();
 }
 
-function triggerFlashbang() {
-  const now = Date.now();
-  if (!live || (mode !== 'match' && mode !== 'practice') || now < flashCooldown) return;
-  flashCooldown = now + 8000;
-  updateTacUI();
-  later(updateTacUI, 8050);
-  // Pop shockwave ring & brief flashblind + ear ring SFX
-  const w = window.innerWidth, h = window.innerHeight;
-  spawnShockRing(w * 0.5, h * 0.5, Math.min(w, h) * 0.42, 0.2, 0, 0.06);
+function applyFlashBlind() {
   noiseBurst(0.18, 'highpass', 1800, 900, 0.9, 0, 0.8, true);
   beep(2850, 0.45, 'sine', 0.07);
   const fb = $('flashBlind');
@@ -3311,29 +3330,47 @@ function triggerFlashbang() {
     later(() => { fb.style.opacity = '0'; }, 380);
     later(() => { fb.classList.add('hide'); }, 650);
   }
-  if (mode === 'match' && !isHost && conns.host && conns.host.open) {
-    conns.host.send({ t: 'flash' });
-  } else if (mode === 'match' && isHost) {
-    toAll({ t: 'flash' });
+}
+
+function triggerFlashbang() {
+  const now = Date.now();
+  if (!live || (mode !== 'match' && mode !== 'practice') || now < flashCooldown) return;
+  flashCooldown = now + 8000;
+  updateTacUI();
+  later(updateTacUI, 8050);
+  const w = window.innerWidth, h = window.innerHeight;
+  spawnShockRing(w * 0.5, h * 0.5, Math.min(w, h) * 0.42, 0.2, 0, 0.06);
+  if (mode === 'practice') {
+    applyFlashBlind();
+  } else if (mode === 'match') {
+    noiseBurst(0.12, 'bandpass', 2200, 900, 0.45, 0, 1.4, true);
+    if (!isHost && conns.host && conns.host.open) conns.host.send({ t: 'flash' });
+    else if (isHost) toAll({ t: 'flash', from: peer ? peer.id : 'host' });
   }
 }
 
 function cycleRemoteFeed() {
-  const foeVids = [...document.querySelectorAll('#foes video')].filter(v => v && v.srcObject);
+  const foeVids = [...document.querySelectorAll('#foes video')].filter(v => v && v.srcObject && v.parentElement);
   if (!foeVids.length) {
     remoteFeedPeer = null;
     if (stream && cam.srcObject !== stream) cam.srcObject = stream;
+    cam.classList.toggle('mirror', facing === 'user');
     $('msg').textContent = 'No remote feeds connected';
     later(() => { if (mode === 'match' || mode === 'practice') $('msg').textContent = ''; }, 1400);
     updateTacUI();
     return;
   }
-  if (!remoteFeedPeer) {
-    remoteFeedPeer = foeVids[0].dataset.id || 'remote';
-    cam.srcObject = foeVids[0].srcObject;
+  const curIdx = remoteFeedPeer ? foeVids.findIndex(v => v.parentElement.dataset.id === remoteFeedPeer) : -1;
+  const nextIdx = curIdx + 1;
+  if (nextIdx < foeVids.length) {
+    const vid = foeVids[nextIdx];
+    remoteFeedPeer = vid.parentElement.dataset.id || 'remote';
+    cam.srcObject = vid.srcObject;
+    cam.classList.remove('mirror');
   } else {
     remoteFeedPeer = null;
     if (stream) cam.srcObject = stream;
+    cam.classList.toggle('mirror', facing === 'user');
   }
   updateTacUI();
 }
@@ -3693,12 +3730,12 @@ function drawBrackets(X, Y, W, H, col, glow = false) {
 let lastCamTf = '';
 function drawLoop() {
   if (mode === 'lobby') {
-    requestAnimationFrame(drawLoop);
+    drawRunning = false;
     return;
   }
 
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const w = window.innerWidth, h = window.innerHeight;
+  const dpr = Math.min(window.devicePixelRatio || 1, w < 900 ? 1.25 : 1.5);
   const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
   if (cv.width !== cw || cv.height !== ch) {
     cv.width = cw;
@@ -3708,7 +3745,7 @@ function drawLoop() {
   g.clearRect(0, 0, w, h);
 
   const vw = cam.videoWidth, vh = cam.videoHeight;
-  const mirrored = facing === 'user';
+  const mirrored = !remoteFeedPeer && facing === 'user';
 
   // Snappy critically-damped multi-axis recoil recovery
   recoil.x *= 0.62;
@@ -3788,7 +3825,7 @@ function drawLoop() {
 
         const labelY = Math.max(Y - 40, mode === 'practice' ? 104 : 68);
         const thrPct = Math.round(CONFIG.minMatchScore * 100);
-        const distM = estimateRangeMeters(p);
+        const distM = p.distM || estimateRangeMeters(p);
         const label = q ? `${q.name}  ${q.hp} HP` : 'Unrecognized';
         const sub = (mode === 'practice' && practiceKind === 'any')
           ? `${distM}m • Full-body ${p.parts.full ? 'locked' : 'partial'}`
@@ -4015,6 +4052,8 @@ function startMatch() {
   const kf = $('killFeed'); if (kf) kf.innerHTML = '';
   hideScoreboard();
   clearGeoPools();
+  breathHeld = false;
+  remoteFeedPeer = null;
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   shotFeedback = '';
@@ -4040,6 +4079,7 @@ function startMatch() {
   $('telemetry').classList.remove('hide');
   $('againOverlay').classList.add('hide');
   updateTacUI();
+  ensureDrawLoop();
   startCamera('environment').catch(() => {});
   hud();
   ['3', '2', '1', 'FIGHT!'].forEach((t, i) => later(() => {
@@ -4053,13 +4093,23 @@ function startMatch() {
   }, 3600);
 }
 
-function endMatch(winner) {
+function endMatch(winner, stats) {
   live = playing = false;
   stopFire();
   clearTimers();
   stopRecordClip();
   bullets.length = 0;
   clearGeoPools();
+  breathHeld = false;
+  if (remoteFeedPeer) {
+    remoteFeedPeer = null;
+    if (stream) cam.srcObject = stream;
+    cam.classList.toggle('mirror', facing === 'user');
+  }
+  if (Array.isArray(stats)) {
+    matchStats.clear();
+    stats.forEach(s => s && s.id && matchStats.set(s.id, s));
+  }
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   updateTacUI();
@@ -4157,7 +4207,7 @@ function hostCheckEnd() {
   const alive = players.filter(p => p.hp > 0);
   if (playing && alive.length < 2) {
     const w = alive[0] && alive[0].id;
-    toAll({ t: 'end', w });
+    toAll({ t: 'end', w, stats: [...matchStats.values()] });
     endMatch(w);
   }
 }
@@ -4217,6 +4267,10 @@ function hostWire(c) {
     if (m.t === 'hit' && conns[c.peer]) {
       hostApplyHit(c.peer, m.id, m.z, m.w, m.d);
     }
+    if (m.t === 'flash' && conns[c.peer] && playing) {
+      applyFlashBlind();
+      toAll({ t: 'flash', from: c.peer });
+    }
   });
   c.on('close', () => {
     if (!conns[c.peer]) return;
@@ -4256,6 +4310,12 @@ function applyHpState(list) {
 
 function dropFoe(id) {
   document.querySelectorAll('#foes div').forEach(e => e.dataset.id === id && e.remove());
+  if (remoteFeedPeer === id) {
+    remoteFeedPeer = null;
+    if (stream) cam.srcObject = stream;
+    cam.classList.toggle('mirror', facing === 'user');
+    updateTacUI();
+  }
 }
 
 function showFoeCall(call) {
@@ -4304,6 +4364,12 @@ function resetRoom(msg) {
   const kf = $('killFeed'); if (kf) kf.innerHTML = '';
   bullets.length = 0;
   clearGeoPools();
+  breathHeld = false;
+  if (remoteFeedPeer) {
+    remoteFeedPeer = null;
+    if (stream) cam.srcObject = stream;
+    cam.classList.toggle('mirror', facing === 'user');
+  }
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   shotFeedback = '';
@@ -4365,8 +4431,9 @@ async function connectRoom(asHost) {
         if (m.t === 'roster') applyRoster(m.players);
         if (m.t === 'state') applyHpState(m.players);
         if (m.t === 'kf') pushKillFeed(m.k, m.v, m.w, m.hs, m.d);
+        if (m.t === 'flash' && playing && (!m.from || m.from !== (peer && peer.id))) applyFlashBlind();
         if (m.t === 'start') startMatch();
-        if (m.t === 'end') endMatch(m.w);
+        if (m.t === 'end') endMatch(m.w, m.stats);
         if (m.t === 'no') resetRoom(m.why);
       });
       c.on('close', () => {
@@ -4416,7 +4483,11 @@ async function openPractice() {
   tracks.clear();
   pracTargetHp.clear();
   bullets.length = 0;
+  dmgNums.length = 0;
+  const kf = $('killFeed'); if (kf) kf.innerHTML = '';
   clearGeoPools();
+  breathHeld = false;
+  remoteFeedPeer = null;
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   shotFeedback = '';
@@ -4437,9 +4508,11 @@ async function openPractice() {
   $('btns').classList.remove('hide');
   $('tacBar').classList.remove('hide');
   $('practiceBar').classList.remove('hide');
+  $('gearDrawer').classList.add('hide');
   $('telemetry').classList.remove('hide');
   $('againOverlay').classList.add('hide');
   updateTacUI();
+  ensureDrawLoop();
   setPracticeKind(myProfile ? 'profile' : 'any');
   updatePracticeHud();
   try {
@@ -4462,6 +4535,12 @@ function closePractice() {
   const kf = $('killFeed'); if (kf) kf.innerHTML = '';
   bullets.length = 0;
   clearGeoPools();
+  breathHeld = false;
+  if (remoteFeedPeer) {
+    remoteFeedPeer = null;
+    if (stream) cam.srcObject = stream;
+    cam.classList.toggle('mirror', facing === 'user');
+  }
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
   cyclingUntil = 0;
   shotFeedback = '';
