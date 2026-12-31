@@ -1237,6 +1237,7 @@ async function applyZoom(nextZoom) {
       const caps = tr.getCapabilities();
       const target = clamp(nextZoom, caps.zoom.min || 1, caps.zoom.max || nextZoom);
       await tr.applyConstraints({ advanced: [{ zoom: target }] });
+      zoomLevel = target;
     } catch {
       hwZoom = false;
     }
@@ -4250,10 +4251,12 @@ function validProfile(p) {
   return p && typeof p === 'object' && p.regions && typeof p.regions === 'object';
 }
 
+const lastFlashByPeer = new Map();
 function hostWire(c) {
   c.on('data', m => {
     if (!m || typeof m !== 'object') return;
     if (m.t === 'hello') {
+      if (conns[c.peer]) return;
       const why = playing ? 'A match is already running.'
         : players.length >= CONFIG.maxPlayers ? 'The room is full.'
         : !validProfile(m.profile) ? 'Please complete your full-body scan first.'
@@ -4268,6 +4271,9 @@ function hostWire(c) {
       hostApplyHit(c.peer, m.id, m.z, m.w, m.d);
     }
     if (m.t === 'flash' && conns[c.peer] && playing) {
+      const now = Date.now();
+      if (now - (lastFlashByPeer.get(c.peer) || 0) < 7500) return;
+      lastFlashByPeer.set(c.peer, now);
       applyFlashBlind();
       toAll({ t: 'flash', from: c.peer });
     }
@@ -4275,6 +4281,7 @@ function hostWire(c) {
   c.on('close', () => {
     if (!conns[c.peer]) return;
     delete conns[c.peer];
+    lastFlashByPeer.delete(c.peer);
     dropFoe(c.peer);
     players = playing
       ? players.map(p => p.id === c.peer ? { ...p, hp: 0 } : p)
@@ -4285,7 +4292,12 @@ function hostWire(c) {
 }
 
 function applyRoster(list) {
+  if (!Array.isArray(list)) return;
   players = list;
+  const activeIds = new Set(players.map(p => p.id));
+  for (const id of called) {
+    if (!activeIds.has(id)) called.delete(id);
+  }
   const m = mine();
   if (!m) return;
   players.slice(0, players.indexOf(m)).forEach(q => {
@@ -4745,6 +4757,11 @@ function enterAsGuest() {
 function logout() {
   saveAccountData();
   resetRoom('');
+  if (stream) {
+    stream.getTracks().forEach(t => t.stop());
+    stream = null;
+    cam.srcObject = null;
+  }
   writeSession(null);
   currentUser = null;
   applyProfileToUI(null);
