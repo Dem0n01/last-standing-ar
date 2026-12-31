@@ -477,6 +477,31 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 .careerStat b{display:block;font-family:"Chakra Petch",sans-serif;font-size:var(--t-body);color:#fff}
 .careerStat span{font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
 #installBtn{min-height:34px;padding:0 14px;font-size:var(--t-micro);border-radius:var(--r-pill)}
+/* Tactical AR Boot Splash & AI Model Loader */
+#bootScreen{
+  position:fixed;inset:0;z-index:45;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:var(--s-3);
+  background:radial-gradient(circle at 50% 38%,rgba(255,23,58,.14),#050507 62%);
+  padding:var(--s-3);text-align:center;transition:opacity .35s ease,visibility .35s ease;overflow:hidden;cursor:pointer;
+}
+#bootScreen.done{opacity:0;visibility:hidden;pointer-events:none}
+.bootGrid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.03) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.03) 1px,transparent 1px);background-size:32px 32px;mask-image:radial-gradient(circle at 50% 45%,#000 20%,transparent 75%);pointer-events:none}
+.bootScan{position:absolute;left:0;right:0;height:2px;background:linear-gradient(90deg,transparent,rgba(255,23,58,.85),#fff,rgba(255,23,58,.85),transparent);box-shadow:0 0 18px #ff173a;animation:bootSweep 2.2s ease-in-out infinite;pointer-events:none}
+@keyframes bootSweep{0%{top:12%;opacity:0}18%{opacity:1}82%{opacity:1}100%{top:88%;opacity:0}}
+.bootReticle{position:relative;width:104px;height:104px;display:grid;place-items:center}
+.bootRingOuter{position:absolute;inset:0;border-radius:50%;border:1.5px dashed rgba(255,255,255,.36);animation:bootSpin 9s linear infinite}
+.bootRingInner{position:absolute;inset:12px;border-radius:50%;border:2px solid transparent;border-top-color:#ff173a;border-right-color:#fff;animation:bootSpinRev 2.1s linear infinite}
+@keyframes bootSpin{to{transform:rotate(360deg)}}
+@keyframes bootSpinRev{to{transform:rotate(-360deg)}}
+.bootTitle{font-family:"Chakra Petch",sans-serif;font-size:clamp(1.7rem,6vw,2.5rem);font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:#fff;text-shadow:0 0 24px rgba(255,23,58,.55)}
+.bootSub{font-size:11px;letter-spacing:.18em;text-transform:uppercase;color:#ff8fa3;font-weight:700}
+.bootBarWrap{width:min(300px,82vw);height:6px;border-radius:var(--r-pill);background:rgba(255,255,255,.1);border:1px solid var(--line);overflow:hidden}
+.bootBarFill{height:100%;width:12%;background:linear-gradient(90deg,#ff173a,#ffffff);transition:width .24s ease}
+.bootChecks{display:grid;grid-template-columns:1fr 1fr;gap:8px;width:min(320px,86vw)}
+.bootChip{padding:6px 10px;border-radius:var(--r-sm);background:rgba(12,12,18,.82);border:1px solid var(--line);font-family:"Chakra Petch",sans-serif;font-size:10px;letter-spacing:.06em;color:var(--muted);text-align:left;transition:border-color .2s,color .2s}
+.bootChip.on{border-color:rgba(255,23,58,.75);color:#fff}
+.bootHint{font-size:11px;color:var(--muted);letter-spacing:.06em;opacity:.85}
+#aiLoader{position:fixed;inset:0;z-index:35;display:flex;align-items:center;justify-content:center;background:rgba(4,4,8,.84);backdrop-filter:blur(14px);padding:var(--s-3)}
+.aiCard{width:min(320px,88vw);padding:var(--s-3);border-radius:var(--r-lg);background:var(--glass-2);border:1px solid var(--line-hi);display:flex;flex-direction:column;align-items:center;gap:var(--s-2);text-align:center;box-shadow:var(--shadow-glass)}
 .hide{display:none!important}
 </style>
 <link rel="manifest" href="manifest.json">
@@ -485,6 +510,48 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 <meta name="theme-color" content="#050507">
 </head>
 <body>
+<div id="bootScreen" aria-label="Loading Last Standing AR">
+  <div class="bootGrid"></div>
+  <div class="bootScan"></div>
+  <div class="bootReticle">
+    <div class="bootRingOuter"></div>
+    <div class="bootRingInner"></div>
+    <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="1.8">
+      <circle cx="12" cy="12" r="7" stroke="#ff173a"/>
+      <path d="M12 2v4M12 18v4M2 12h4M18 12h4"/>
+      <circle cx="12" cy="12" r="1.8" fill="#ffffff" stroke="none"/>
+    </svg>
+  </div>
+  <div>
+    <div class="bootSub">Tactical AR Engine • Initializing</div>
+    <div class="bootTitle">Last Standing AR</div>
+  </div>
+  <div class="bootBarWrap"><div class="bootBarFill" id="bootBar"></div></div>
+  <div class="bootChecks">
+    <div class="bootChip on" id="bcPbr">[✓] PBR &amp; Bloom</div>
+    <div class="bootChip" id="bcBall">[•] Ballistics &amp; SFX</div>
+    <div class="bootChip" id="bcGeo">[•] 3D Instancing</div>
+    <div class="bootChip" id="bcAi">[•] Neural AI &amp; Peer</div>
+  </div>
+  <div class="bootHint" id="bootHint">Loading tactical systems… Tap to skip</div>
+</div>
+
+<div id="aiLoader" class="hide" aria-live="polite">
+  <div class="aiCard">
+    <div class="bootReticle" style="width:76px;height:76px">
+      <div class="bootRingOuter"></div>
+      <div class="bootRingInner"></div>
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#ff173a" stroke-width="2">
+        <circle cx="12" cy="7" r="3"/>
+        <path d="M6 21v-2a6 6 0 0 1 12 0v2" stroke="#ffffff"/>
+      </svg>
+    </div>
+    <div class="bootSub" id="aiStage">Initializing AI</div>
+    <div style="font-size:13px;color:#fff;font-weight:600" id="aiMsg">Loading full-body pose detection…</div>
+    <div class="bootBarWrap" style="width:100%"><div class="bootBarFill" id="aiBar" style="width:24%"></div></div>
+  </div>
+</div>
+
 <video id="cam" autoplay playsinline muted></video>
 <canvas id="cv"></canvas>
 <div id="foes"></div>
@@ -1466,11 +1533,22 @@ function ensureDrawLoop() {
   if (!drawRunning) { drawRunning = true; drawLoop(); }
 }
 
+function setAiLoader(visible, stage, msg, pct) {
+  const el = $('aiLoader');
+  if (!el) return;
+  el.classList.toggle('hide', !visible);
+  if (stage && $('aiStage')) $('aiStage').textContent = stage;
+  if (msg && $('aiMsg')) $('aiMsg').textContent = msg;
+  if (typeof pct === 'number' && $('aiBar')) $('aiBar').style.width = pct + '%';
+}
+
 async function ensureModels() {
   if (!poseModel && !cocoModel) {
+    setAiLoader(true, 'Neural Engine • Step 1/2', 'Initializing WebGL & TensorFlow…', 28);
     say('Loading full-body pose detection…');
     try {
       await tf.ready();
+      setAiLoader(true, 'Neural Engine • Step 2/2', 'Loading MoveNet MultiPose Lightning…', 68);
       poseModel = await poseDetection.createDetector(
         poseDetection.SupportedModels.MoveNet,
         {
@@ -1483,10 +1561,14 @@ async function ensureModels() {
         }
       );
       usingPose = true;
+      setAiLoader(true, 'Arena Armed', 'Full-body pose tracking ready ✓', 100);
     } catch (e) {
       console.warn('MoveNet failed, falling back to COCO-SSD', e);
+      setAiLoader(true, 'Fallback AI', 'Loading COCO-SSD Lite…', 75);
       cocoModel = await cocoSsd.load({ base: 'lite_mobilenet_v2' });
       usingPose = false;
+    } finally {
+      setTimeout(() => setAiLoader(false), 180);
     }
   }
   if (!reidModel && !reidLoading) {
@@ -5121,6 +5203,29 @@ function restoreSession() {
 
 setThreshold(Math.round(CONFIG.minMatchScore * 100));
 restoreSession();
+
+function finishBoot() {
+  const bs = $('bootScreen');
+  if (bs) bs.classList.add('done');
+}
+(function runBootSplash() {
+  const bs = $('bootScreen');
+  if (!bs) return;
+  bs.onclick = finishBoot;
+  const bar = $('bootBar'), hint = $('bootHint');
+  const mark = (id, label, pct) => {
+    const el = $(id);
+    if (el) { el.textContent = '[✓] ' + label; el.classList.add('on'); }
+    if (bar) bar.style.width = pct + '%';
+  };
+  setTimeout(() => mark('bcBall', 'Ballistics & SFX', 48), 180);
+  setTimeout(() => mark('bcGeo', '3D Instancing', 76), 400);
+  setTimeout(() => {
+    mark('bcAi', typeof tf !== 'undefined' ? 'Neural AI Ready' : 'Offline Ready', 100);
+    if (hint) hint.textContent = 'Systems online • Entering Arena';
+  }, 660);
+  setTimeout(finishBoot, 1020);
+})();
 
 /* =========================
    UI EVENTS
