@@ -508,6 +508,7 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
   <button id="pracExit">Exit</button>
   <button id="pracAny" class="active">Any Person</button>
   <button id="pracProf">My Profile</button>
+  <button id="pracBots" class="active">Bots: Mixed</button>
   <button id="pracFlip">Flip Cam</button>
 </div>
 
@@ -2321,11 +2322,120 @@ async function captureFullBody() {
 /* =========================
    AIMING & RENDERING
 ========================= */
+// Virtual AR Practice Targets (Moving Runners + Long-Distance Sniper Targets)
+const BOT_MODES = ['mixed', 'moving', 'long', 'off'];
+const BOT_MODE_LABELS = { mixed: 'Bots: Mixed', moving: 'Bots: Moving', long: 'Bots: Long 55m', off: 'Bots: Off' };
+let botMode = 'mixed';
+let virtualBots = [];
+
+function buildBotSkeleton(cx, cy, h, phase, strideAmp) {
+  const k = new Array(17);
+  const s = Math.sin(phase) * strideAmp;
+  const sw = h * 0.17;
+  const headY = cy - h * 0.42;
+  const shY = cy - h * 0.28;
+  const hipY = cy + h * 0.04;
+  const kneeY = cy + h * 0.25;
+  const ankY = cy + h * 0.46;
+  const setK = (i, x, y) => { k[i] = { x, y, score: 0.95 }; };
+  // Head
+  setK(0, cx, headY);
+  setK(1, cx - sw * 0.2, headY - h * 0.02);
+  setK(2, cx + sw * 0.2, headY - h * 0.02);
+  setK(3, cx - sw * 0.35, headY);
+  setK(4, cx + sw * 0.35, headY);
+  // Shoulders & Elbows & Wrists (animated arm swing)
+  setK(5, cx - sw * 0.65, shY);
+  setK(6, cx + sw * 0.65, shY);
+  setK(7, cx - sw * 0.9 - s * sw * 0.45, shY + h * 0.15);
+  setK(8, cx + sw * 0.9 + s * sw * 0.45, shY + h * 0.15);
+  setK(9, cx - sw * 0.95 - s * sw * 0.8, shY + h * 0.27);
+  setK(10, cx + sw * 0.95 + s * sw * 0.8, shY + h * 0.27);
+  // Hips, Knees & Ankles (animated leg stride)
+  setK(11, cx - sw * 0.42, hipY);
+  setK(12, cx + sw * 0.42, hipY);
+  setK(13, cx - sw * 0.48 + s * sw * 0.55, kneeY);
+  setK(14, cx + sw * 0.48 - s * sw * 0.55, kneeY);
+  setK(15, cx - sw * 0.52 + s * sw * 1.15, ankY);
+  setK(16, cx + sw * 0.52 - s * sw * 1.15, ankY);
+  return k;
+}
+
+const BOT_SPECS = {
+  mixed: [
+    { id: 'bot_1', name: 'Runner 16m', distM: 16, spd: 1.35, ampX: 0.34, ampY: 0.03, baseY: 0.55, col: '#ff173a', phase: 0.2 },
+    { id: 'bot_2', name: 'Zigzag 28m', distM: 28, spd: 1.95, ampX: 0.38, ampY: 0.05, baseY: 0.51, col: '#ff5c77', phase: 2.1 },
+    { id: 'bot_3', name: 'Sniper 54m', distM: 54, spd: 0.55, ampX: 0.14, ampY: 0.01, baseY: 0.47, col: '#ffffff', phase: 4.0 }
+  ],
+  moving: [
+    { id: 'bot_1', name: 'Sprinter 12m', distM: 12, spd: 1.65, ampX: 0.38, ampY: 0.03, baseY: 0.57, col: '#ff173a', phase: 0.0 },
+    { id: 'bot_2', name: 'Strafe 22m',   distM: 22, spd: 2.10, ampX: 0.40, ampY: 0.04, baseY: 0.52, col: '#ff5c77', phase: 1.9 },
+    { id: 'bot_3', name: 'Flank 32m',    distM: 32, spd: 1.45, ampX: 0.36, ampY: 0.03, baseY: 0.49, col: '#ff8fa3', phase: 3.7 }
+  ],
+  long: [
+    { id: 'bot_4', name: 'Scout 46m',  distM: 46, spd: 0.72, ampX: 0.18, ampY: 0.015, baseY: 0.48, col: '#ffffff', phase: 0.8 },
+    { id: 'bot_5', name: 'Sniper 62m', distM: 62, spd: 0.42, ampX: 0.11, ampY: 0.010, baseY: 0.46, col: '#ff173a', phase: 3.1 }
+  ]
+};
+
+function updateVirtualBots(now, vw, vh) {
+  if (mode !== 'practice' || botMode === 'off' || !vw || !vh) {
+    if (virtualBots.length) virtualBots = [];
+    return;
+  }
+  const specs = BOT_SPECS[botMode] || BOT_SPECS.mixed;
+  const tan26 = Math.tan((26 * Math.PI) / 180);
+  const t = now * 0.001;
+  virtualBots = specs.map(sp => {
+    if (!pracTargetHp.has(sp.id)) pracTargetHp.set(sp.id, CONFIG.hp);
+    const hp = pracTargetHp.get(sp.id);
+    if (hp <= 0) return null;
+    // Height in video pixels matching real 1.72m person at sp.distM
+    const hPx = clamp(vh * (1.72 / (2 * sp.distM * tan26)), 26, vh * 0.78);
+    const wPx = hPx * 0.36;
+    const cx = vw * (0.5 + Math.sin(t * sp.spd + sp.phase) * sp.ampX);
+    const cy = vh * (sp.baseY + Math.sin(t * sp.spd * 2.1 + sp.phase) * sp.ampY);
+    const stride = sp.ampX > 0.2 ? 0.85 : 0.35;
+    const k = buildBotSkeleton(cx, cy, hPx, t * sp.spd * 5.2 + sp.phase, stride);
+    return {
+      tid: sp.id,
+      playerId: 'prac:' + sp.id,
+      botName: sp.name,
+      botCol: sp.col,
+      isBot: true,
+      conf: 1,
+      rawBest: 1,
+      distM: sp.distM,
+      parts: { head: true, torso: true, arms: true, legs: true, full: true, count: 17 },
+      k,
+      bbox: clampRect(cx - wPx * 0.5, cy - hPx * 0.5, wPx, hPx, vw, vh)
+    };
+  }).filter(Boolean);
+}
+
+function getActiveTargets() {
+  return (mode === 'practice' && botMode !== 'off' && virtualBots.length)
+    ? (seen.length ? [...seen, ...virtualBots] : virtualBots)
+    : seen;
+}
+
+function cycleBotMode() {
+  botMode = BOT_MODES[(BOT_MODES.indexOf(botMode) + 1) % BOT_MODES.length];
+  virtualBots = [];
+  const btn = $('pracBots');
+  if (btn) {
+    btn.textContent = BOT_MODE_LABELS[botMode] || 'Bots';
+    btn.classList.toggle('active', botMode !== 'off');
+  }
+}
+
 function playerById(id, tid) {
   if (!id) return null;
   if (id.startsWith('prac:')) {
     const k = id.slice(5);
     const hp = pracTargetHp.has(k) ? pracTargetHp.get(k) : CONFIG.hp;
+    const bot = virtualBots.find(b => b.tid === k);
+    if (bot) return { id, name: bot.botName, hp, badgeCol: bot.botCol };
     return { id, name: 'Target ' + k.replace(/\D/g, '').slice(-2), hp, badgeCol: BADGE_COLS[0] };
   }
   if (id === 'self') {
@@ -2336,9 +2446,10 @@ function playerById(id, tid) {
 }
 
 function aimed() {
-  if (!cam.videoWidth || Date.now() - seenAt > 1200) return null;
+  const hasBots = mode === 'practice' && botMode !== 'off' && virtualBots.length > 0;
+  if (!cam.videoWidth || (!hasBots && Date.now() - seenAt > 1200)) return null;
   const cx = cam.videoWidth / 2, cy = cam.videoHeight / 2;
-  const targets = [...seen].filter(p => p.playerId && playerById(p.playerId, p.tid)?.hp > 0)
+  const targets = [...getActiveTargets()].filter(p => p.playerId && playerById(p.playerId, p.tid)?.hp > 0)
     .sort((a, b) => b.bbox[3] - a.bbox[3]);
   for (const p of targets) {
     const z = hitZone(p, cx, cy);
@@ -3067,6 +3178,7 @@ function drawShells() {
    BALLISTICS PHYSICS, BULLET TRACKING & IMPACT SPARKS
 ========================= */
 function estimateRangeMeters(p) {
+  if (p && p.isBot && p.distM) return p.distM;
   const vh = cam.videoHeight || 480;
   const hFrac = p ? clamp(p.bbox[3] / vh, 0.08, 0.95) : 0.22;
   // Approximate real standing human height (~1.72m) at mobile rear-cam vertical FOV (~52 deg)
@@ -3112,7 +3224,7 @@ function spawnSparks(x, y, isHit, isHead) {
 function spawnBullet(w, h, target, wep) {
   const start = getMuzzleScreenPos(w, h);
   const now = Date.now();
-  const targetObj = target ? seen.find(p => p.tid === target.tid) : null;
+  const targetObj = target ? getActiveTargets().find(p => p.tid === target.tid) : null;
   const distM = targetObj ? estimateRangeMeters(targetObj) : (wep.id === 'sniper' ? 52 : 30);
   // Visual flight time (snappy yet clearly trackable!)
   const realSec = distM / wep.velocity;
@@ -3558,7 +3670,8 @@ function drawSniperScope(w, h, target, now) {
   const swayMul = breathHeld ? 0.08 : 1;
   const sx = cx + Math.sin(now * 0.0016) * 3.5 * swayMul;
   const sy = cy + Math.cos(now * 0.0031) * 2.5 * swayMul;
-  const targetObj = target ? seen.find(p => p.tid === target.tid) : (seen.length ? [...seen].sort((a, b) => b.bbox[3] - a.bbox[3])[0] : null);
+  const activeList = getActiveTargets();
+  const targetObj = target ? activeList.find(p => p.tid === target.tid) : (activeList.length ? [...activeList].sort((a, b) => b.bbox[3] - a.bbox[3])[0] : null);
   const estDist = targetObj ? estimateRangeMeters(targetObj) : null;
 
   // Brief post-shot scope blink
@@ -4034,10 +4147,12 @@ function drawLoop() {
     }
 
     if ((mode === 'match' || mode === 'practice') && live) {
+      updateVirtualBots(now, vw, vh);
       beginBloomFrame(w, h);
       drawProceduralRangeGrid(w, h, now);
       drawAmbientMotes3D(w, h, now);
-      for (const p of seen) {
+      const activeList = getActiveTargets();
+      for (const p of activeList) {
         const [bx, by, bw, bh] = p.bbox;
         const x0 = mirrored ? vw - (bx + bw) : bx;
         const X = ox + x0 * s, Y = oy + by * s, W = bw * s, H = bh * s;
@@ -4052,10 +4167,12 @@ function drawLoop() {
         const thrPct = Math.round(CONFIG.minMatchScore * 100);
         const distM = p.distM || estimateRangeMeters(p);
         const label = q ? `${q.name}  ${q.hp} HP` : 'Unrecognized';
-        const sub = (mode === 'practice' && practiceKind === 'any')
-          ? `${distM}m • Full-body ${p.parts.full ? 'locked' : 'partial'}`
-          : q ? `${distM}m • Re-ID ${Math.round((p.conf || 0) * 100)}% (thr ${thrPct}%)`
-              : `${distM}m • Best ${Math.round((p.rawBest || 0) * 100)}% < ${thrPct}%`;
+        const sub = p.isBot
+          ? `${distM}m • AR ${p.distM >= 40 ? 'Long-Range' : 'Moving'} Target`
+          : (mode === 'practice' && practiceKind === 'any')
+            ? `${distM}m • Full-body ${p.parts.full ? 'locked' : 'partial'}`
+            : q ? `${distM}m • Re-ID ${Math.round((p.conf || 0) * 100)}% (thr ${thrPct}%)`
+                : `${distM}m • Best ${Math.round((p.rawBest || 0) * 100)}% < ${thrPct}%`;
         const boxW = Math.max(146, Math.min(204, W));
 
         g.fillStyle = 'rgba(5,5,8,.88)';
@@ -4077,7 +4194,7 @@ function drawLoop() {
       }
 
       const target = aimed();
-      const targetObj = target ? seen.find(p => p.tid === target.tid) : null;
+      const targetObj = target ? activeList.find(p => p.tid === target.tid) : null;
       const cx = w / 2, cy = h / 2;
 
       // Live ballistic tracers & impact sparks (visible both hip-fire and inside scope)
@@ -4741,6 +4858,8 @@ async function openPractice() {
   $('againOverlay').classList.add('hide');
   updateTacUI();
   ensureDrawLoop();
+  const pb = $('pracBots');
+  if (pb) { pb.textContent = BOT_MODE_LABELS[botMode] || 'Bots'; pb.classList.toggle('active', botMode !== 'off'); }
   setPracticeKind(myProfile ? 'profile' : 'any');
   updatePracticeHud();
   try {
@@ -4758,6 +4877,7 @@ function closePractice() {
   clearTimers();
   live = false;
   mode = 'lobby';
+  virtualBots = [];
   stopRecordClip();
   dmgNums.length = 0;
   const kf = $('killFeed'); if (kf) kf.innerHTML = '';
@@ -5037,6 +5157,7 @@ $('startPractice').onclick = openPractice;
 $('pracExit').onclick = closePractice;
 $('pracAny').onclick = () => setPracticeKind('any');
 $('pracProf').onclick = () => setPracticeKind('profile');
+$('pracBots').onclick = cycleBotMode;
 $('pracFlip').onclick = () => startCamera(facing === 'environment' ? 'user' : 'environment').catch(() => {});
 
 $('weaponBtn').onclick = () => { ensureAudio(); switchWeapon(); };
