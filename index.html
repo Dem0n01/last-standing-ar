@@ -462,14 +462,15 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 .rwItem{flex:1;min-height:42px;padding:6px 4px;border-radius:var(--r-sm);background:rgba(255,255,255,.06);border:1px solid var(--line);color:#fff;font-family:"Chakra Petch",sans-serif;font-size:10px;font-weight:700;text-align:center;display:flex;align-items:center;justify-content:center;user-select:none}
 .rwItem.hot{background:rgba(255,23,58,.46);border-color:#fff;transform:translateY(-4px)}
 .wepGrid{display:grid;grid-template-columns:1fr 1fr;gap:var(--s-1)}
-.wepCard{text-align:left;padding:var(--s-2);border-radius:var(--r-md);background:rgba(12,12,18,.78);border:1px solid var(--line);display:flex;flex-direction:column;gap:6px;cursor:pointer}
+.wepCard{text-align:left;padding:var(--s-2);border-radius:var(--r-md);background:rgba(12,12,18,.78);border:1px solid var(--line);display:flex;flex-direction:column;align-items:stretch;gap:6px;cursor:pointer;width:100%}
 .wepCard.active{border-color:#ff173a;background:rgba(255,23,58,.14)}
-.wepName{font-family:"Chakra Petch",sans-serif;font-size:var(--t-sm);font-weight:700;color:#fff;display:flex;justify-content:space-between;align-items:center}
-.wepStat{display:flex;align-items:center;gap:6px;font-size:10px;color:var(--muted)}
-.wepBar{flex:1;height:4px;background:rgba(255,255,255,.12);border-radius:2px;overflow:hidden}
+.wepName{width:100%;font-family:"Chakra Petch",sans-serif;font-size:var(--t-sm);font-weight:700;color:#fff;display:flex;justify-content:space-between;align-items:center;gap:6px}
+.wepStat{width:100%;display:flex;align-items:center;gap:6px;font-size:10px;color:var(--muted)}
+.wepStat span:first-child{flex:0 0 26px}
+.wepBar{flex:1;min-width:36px;height:5px;background:rgba(255,255,255,.14);border-radius:3px;overflow:hidden}
 .wepBar i{display:block;height:100%;background:linear-gradient(90deg,var(--red),#fff)}
-.skinRow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.skinBtnPill{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 12px;border-radius:var(--r-pill);background:rgba(12,12,18,.8);border:1px solid var(--line);color:#fff;font-size:11px}
+.skinRow{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
+.skinBtnPill{display:inline-flex;align-items:center;justify-content:center;gap:5px;min-height:32px;padding:0 6px;border-radius:var(--r-pill);background:rgba(12,12,18,.8);border:1px solid var(--line);color:#fff;font-size:10px;width:100%}
 .skinBtnPill.active{border-color:#fff;background:rgba(255,23,58,.28)}
 .skinSwatch{width:10px;height:10px;border-radius:50%;border:1px solid rgba(255,255,255,.6)}
 .careerGrid{display:grid;grid-template-columns:repeat(4,1fr);gap:var(--s-1)}
