@@ -602,6 +602,8 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
   <button id="remoteBtn">Feed: Cam</button>
   <button id="reticleBtn">Ret: Cross</button>
   <button id="orientBtn">Auto View</button>
+  <button id="gyroBtn">Gyro Off</button>
+  <button id="recenterBtn">Recenter</button>
 </div>
 
 <div id="radialWheel" class="hide">
@@ -1294,6 +1296,229 @@ function sfxDrillDone() {
 }
 
 /* =========================
+   PHONE GYROSCOPE & AR WORLD-LOCK
+========================= */
+const gyro = {
+  enabled: true,
+  listening: false,
+  status: 'off', // 'off' | 'wait' | 'on' | 'denied' | 'na'
+  hasRef: false,
+  refAlpha: 0,
+  refBeta: 0,
+  refGamma: 0,
+  lastAng: 0,
+  rawYaw: 0,
+  rawPitch: 0,
+  rawRoll: 0,
+  yaw: 0,
+  pitch: 0,
+  roll: 0,
+  vx: 0,
+  vy: 0,
+  lastOriAt: 0,
+  lastMotAt: 0,
+  lastDbgUiAt: 0
+};
+
+const wrapDeg180 = d => ((d + 540) % 360) - 180;
+const getScreenAngle = () => {
+  if (window.screen && window.screen.orientation && typeof window.screen.orientation.angle === 'number') {
+    return window.screen.orientation.angle;
+  }
+  return typeof window.orientation === 'number' ? window.orientation : 0;
+};
+
+function recenterGyro(silent = false) {
+  gyro.hasRef = false;
+  gyro.rawYaw = 0;
+  gyro.rawPitch = 0;
+  gyro.rawRoll = 0;
+  gyro.yaw = 0;
+  gyro.pitch = 0;
+  gyro.roll = 0;
+  gyro.vx = 0;
+  gyro.vy = 0;
+  if (!silent && (mode === 'practice' || mode === 'match')) {
+    showBanner('GYRO RECENTERED', false);
+  }
+}
+
+function onDeviceOrientation(e) {
+  if (!gyro.enabled) return;
+  if (typeof e.alpha !== 'number' || typeof e.beta !== 'number') return;
+  const now = Date.now();
+  const ang = getScreenAngle();
+  if (!gyro.hasRef || ang !== gyro.lastAng) {
+    gyro.refAlpha = e.alpha;
+    gyro.refBeta = e.beta;
+    gyro.refGamma = typeof e.gamma === 'number' ? e.gamma : 0;
+    gyro.lastAng = ang;
+    gyro.hasRef = true;
+  }
+  const prevStatus = gyro.status;
+  gyro.status = 'on';
+  gyro.lastOriAt = now;
+
+  // Turning left increases alpha -> shift AR targets right (+yaw)
+  gyro.rawYaw = clamp(wrapDeg180(e.alpha - gyro.refAlpha), -42, 42);
+  if (Math.abs(ang) < 45) {
+    // Portrait upright: tilting phone up increases beta -> shift AR targets down (+pitch)
+    const dBeta = e.beta - gyro.refBeta;
+    gyro.rawPitch = clamp(wrapDeg180(dBeta), -32, 32);
+    gyro.rawRoll = typeof e.gamma === 'number' ? clamp(wrapDeg180(e.gamma - gyro.refGamma), -20, 20) : 0;
+  } else {
+    // Landscape: avoid gamma +/-90 gimbal flip by relying on motion rate when fresh, else damped delta
+    const gNow = typeof e.gamma === 'number' ? e.gamma : gyro.refGamma;
+    const dg = wrapDeg180(gNow - gyro.refGamma);
+    if (now - gyro.lastMotAt > 250 && Math.abs(dg) < 48) {
+      const sign = ang === 90 ? -1 : 1;
+      gyro.rawPitch = clamp(dg * sign, -28, 28);
+    }
+    gyro.rawRoll = 0;
+  }
+  if (prevStatus !== 'on') updateTacUI();
+}
+
+function onDeviceMotion(e) {
+  if (!gyro.enabled) return;
+  const rr = e.rotationRate;
+  if (!rr) return;
+  const now = Date.now();
+  const dt = gyro.lastMotAt ? clamp((now - gyro.lastMotAt) * 0.001, 0.001, 0.06) : 0.016;
+  gyro.lastMotAt = now;
+  const ang = getScreenAngle();
+  const hasOri = (now - gyro.lastOriAt) < 400;
+  const rA = typeof rr.alpha === 'number' ? rr.alpha : 0;
+  const rB = typeof rr.beta === 'number' ? rr.beta : 0;
+  const rG = typeof rr.gamma === 'number' ? rr.gamma : 0;
+
+  // W3C rotationRate: alpha=Z (screen normal), beta=X (portrait L-R), gamma=Y (portrait B-T)
+  if (!hasOri) {
+    if (Math.abs(rA) > 0.25 || Math.abs(rB) > 0.25 || Math.abs(rG) > 0.25) {
+      const prevStatus = gyro.status;
+      gyro.status = 'on';
+      if (Math.abs(ang) < 45) {
+        gyro.rawYaw = clamp(gyro.rawYaw + rG * dt, -42, 42);
+        gyro.rawPitch = clamp(gyro.rawPitch + rB * dt, -32, 32);
+      } else {
+        const sign = ang === 90 ? 1 : -1;
+        gyro.rawYaw = clamp(gyro.rawYaw + rB * dt * sign, -42, 42);
+        gyro.rawPitch = clamp(gyro.rawPitch + rG * dt * sign, -28, 28);
+      }
+      if (prevStatus !== 'on') updateTacUI();
+    }
+  } else if (Math.abs(ang) >= 45 && Math.abs(rG) > 0.25) {
+    // Landscape pitch uses Y-axis rate (gamma) to avoid DeviceOrientation +/-90 gimbal flip
+    const sign = ang === 90 ? 1 : -1;
+    gyro.rawPitch = clamp(gyro.rawPitch + rG * dt * sign, -28, 28);
+  }
+}
+
+function attachGyroListeners() {
+  if (gyro.listening) return;
+  try {
+    window.addEventListener('deviceorientation', onDeviceOrientation, true);
+    window.addEventListener('devicemotion', onDeviceMotion, true);
+    gyro.listening = true;
+  } catch {}
+}
+
+function detachGyroListeners() {
+  if (!gyro.listening) return;
+  try {
+    window.removeEventListener('deviceorientation', onDeviceOrientation, true);
+    window.removeEventListener('devicemotion', onDeviceMotion, true);
+  } catch {}
+  gyro.listening = false;
+}
+
+function enableGyro(fromGesture = false) {
+  const hasOriApi = typeof window.DeviceOrientationEvent !== 'undefined';
+  const hasMotApi = typeof window.DeviceMotionEvent !== 'undefined';
+  if (!hasOriApi && !hasMotApi) {
+    gyro.enabled = false;
+    gyro.status = 'na';
+    updateTacUI();
+    return;
+  }
+  gyro.enabled = true;
+  recenterGyro(true);
+  const reqOri = hasOriApi && typeof window.DeviceOrientationEvent.requestPermission === 'function'
+    ? window.DeviceOrientationEvent.requestPermission.bind(window.DeviceOrientationEvent)
+    : null;
+  const reqMot = hasMotApi && typeof window.DeviceMotionEvent.requestPermission === 'function'
+    ? window.DeviceMotionEvent.requestPermission.bind(window.DeviceMotionEvent)
+    : null;
+
+  if (reqOri || reqMot) {
+    if (!fromGesture) {
+      gyro.status = 'wait';
+      updateTacUI();
+      return;
+    }
+    gyro.status = 'wait';
+    updateTacUI();
+    // Call synchronously inside tap gesture so iOS Safari keeps the permission token alive
+    const pOri = reqOri ? reqOri().catch(() => 'denied') : null;
+    const pMot = reqMot ? reqMot().catch(() => 'denied') : null;
+    Promise.all([pOri, pMot].filter(Boolean)).then(results => {
+      if (results.some(r => r === 'granted')) {
+        attachGyroListeners();
+        gyro.status = 'wait';
+        updateTacUI();
+        if (mode === 'practice' || mode === 'match') showBanner('GYRO ACTIVE', false);
+      } else {
+        gyro.enabled = false;
+        gyro.status = 'denied';
+        updateTacUI();
+        if (mode === 'practice' || mode === 'match') {
+          $('msg').textContent = 'Allow Motion & Orientation in browser settings, then tap Gyro.';
+        }
+      }
+    }).catch(() => {
+      gyro.enabled = false;
+      gyro.status = 'denied';
+      updateTacUI();
+    });
+  } else {
+    attachGyroListeners();
+    gyro.status = 'wait';
+    updateTacUI();
+  }
+}
+
+function disableGyro() {
+  gyro.enabled = false;
+  gyro.status = 'off';
+  detachGyroListeners();
+  recenterGyro(true);
+  updateTacUI();
+}
+
+function toggleGyro() {
+  if (gyro.enabled && gyro.status !== 'denied' && gyro.status !== 'na') {
+    disableGyro();
+  } else {
+    enableGyro(true);
+  }
+}
+
+function stepGyro() {
+  const mirrorSign = (!remoteFeedPeer && facing === 'user') ? -1 : 1;
+  const tYaw = (gyro.enabled && gyro.status === 'on') ? gyro.rawYaw * mirrorSign : 0;
+  const tPitch = (gyro.enabled && gyro.status === 'on') ? gyro.rawPitch : 0;
+  const tRoll = (gyro.enabled && gyro.status === 'on') ? gyro.rawRoll * mirrorSign : 0;
+  gyro.vx = tYaw - gyro.yaw;
+  gyro.vy = tPitch - gyro.pitch;
+  gyro.yaw += gyro.vx * 0.22;
+  gyro.pitch += gyro.vy * 0.22;
+  gyro.roll += (tRoll - gyro.roll) * 0.2;
+  if (Math.abs(gyro.yaw) < 0.01) gyro.yaw = 0;
+  if (Math.abs(gyro.pitch) < 0.01) gyro.pitch = 0;
+  if (Math.abs(gyro.roll) < 0.01) gyro.roll = 0;
+}
+
+/* =========================
    CAMERA, WEAPON, SCOPE, FLASHLIGHT & ZOOM
 ========================= */
 function getVideoTrack() {
@@ -1354,6 +1579,12 @@ function updateTacUI() {
   }
   const retb = $('reticleBtn');
   if (retb) retb.textContent = 'Ret: ' + curReticle().label;
+  const gyb = $('gyroBtn');
+  if (gyb) {
+    const gMap = { on: 'Gyro ON', wait: 'Gyro Wait', off: 'Gyro Off', denied: 'Gyro Denied', na: 'Gyro N/A' };
+    gyb.textContent = gMap[gyro.status] || 'Gyro Off';
+    gyb.classList.toggle('active', gyro.enabled && gyro.status === 'on');
+  }
   cam.classList.toggle('nv', nvOn);
   $('screenFlash').classList.toggle('hide', !(torchOn && !hwTorch && (mode === 'scan' || mode === 'match' || mode === 'practice')));
   updateLoadoutUI();
@@ -2505,6 +2736,10 @@ function updateVirtualBots(now, vw, vh) {
   const tan26 = Math.tan((26 * Math.PI) / 180);
   const t = now * 0.001;
   const popActive = drillMode === 'blitz' || drillMode === 'sniper';
+  // AR world-lock: moving phone pans virtual bots & drones across the crosshair
+  const gScale = clamp(zoomLevel, 1, 3) * (scoped ? 1.15 : 1);
+  const gOffX = (gyro.yaw / 36) * vw * gScale;
+  const gOffY = (gyro.pitch / 28) * vh * gScale;
   virtualBots = specs.map(sp => {
     if (!pracTargetHp.has(sp.id)) pracTargetHp.set(sp.id, CONFIG.hp);
     const hp = pracTargetHp.get(sp.id);
@@ -2513,8 +2748,9 @@ function updateVirtualBots(now, vw, vh) {
     const popDip = popActive && !sp.isDrone ? Math.max(0, -popWave) * 0.10 : 0;
     if (sp.isDrone) {
       const sz = clamp(vh * (0.92 / (2 * sp.distM * tan26)) * 2.1, 28, vh * 0.18);
-      const cx = vw * (0.5 + Math.sin(t * sp.spd + sp.phase) * sp.ampX);
-      const cy = vh * (sp.baseY + Math.sin(t * sp.spd * 1.85 + sp.phase) * sp.ampY);
+      const cx = vw * (0.5 + Math.sin(t * sp.spd + sp.phase) * sp.ampX) + gOffX;
+      const cy = vh * (sp.baseY + Math.sin(t * sp.spd * 1.85 + sp.phase) * sp.ampY) + gOffY;
+      if (cx < -sz * 0.65 || cx > vw + sz * 0.65 || cy < -sz * 0.65 || cy > vh + sz * 0.65) return null;
       return {
         tid: sp.id,
         playerId: 'prac:' + sp.id,
@@ -2533,8 +2769,9 @@ function updateVirtualBots(now, vw, vh) {
     // Height in video pixels matching real 1.72m person at sp.distM
     const hPx = clamp(vh * (1.72 / (2 * sp.distM * tan26)), 26, vh * 0.78);
     const wPx = hPx * 0.36;
-    const cx = vw * (0.5 + Math.sin(t * sp.spd + sp.phase) * sp.ampX);
-    const cy = vh * (sp.baseY + Math.sin(t * sp.spd * 2.1 + sp.phase) * sp.ampY + popDip);
+    const cx = vw * (0.5 + Math.sin(t * sp.spd + sp.phase) * sp.ampX) + gOffX;
+    const cy = vh * (sp.baseY + Math.sin(t * sp.spd * 2.1 + sp.phase) * sp.ampY + popDip) + gOffY;
+    if (cx < -wPx * 0.75 || cx > vw + wPx * 0.75 || cy < -hPx * 0.65 || cy > vh + hPx * 0.65) return null;
     const stride = sp.ampX > 0.2 ? 0.85 : 0.35;
     const k = buildBotSkeleton(cx, cy, hPx, t * sp.spd * 5.2 + sp.phase, stride);
     return {
@@ -3162,8 +3399,8 @@ function updateAndDrawRingPool() {
 
 function drawProceduralRangeGrid(w, h, now) {
   if (!geoOn || scoped) return;
-  const cx = w * 0.5 + recoil.camX * 0.65;
-  const horizonY = h * 0.53 + recoil.camY * 0.45;
+  const cx = w * 0.5 + recoil.camX * 0.65 + (gyro.yaw / 36) * w * 0.42;
+  const horizonY = h * 0.53 + recoil.camY * 0.45 + (gyro.pitch / 28) * h * 0.34;
   const floorBot = h * 1.02;
   const spanY = floorBot - horizonY;
   const zScale = clamp(zoomLevel, 1, 3);
@@ -3227,7 +3464,7 @@ function drawProceduralRangeGrid(w, h, now) {
 
 function drawAmbientMotes3D(w, h, now) {
   if (!geoOn || scoped) return;
-  const px = recoil.camX * 0.8, py = recoil.camY * 0.8;
+  const px = recoil.camX * 0.8 + gyro.yaw * 2.2, py = recoil.camY * 0.8 + gyro.pitch * 2.0;
   g.save();
   g.lineWidth = 0.9;
   // Pass 1: all white motes in 1 draw call
@@ -3838,10 +4075,12 @@ function drawHitDirArrow(w, h, now) {
 function drawSniperScope(w, h, target, now) {
   const cx = w / 2, cy = h / 2;
   const r = Math.min(w, h) * 0.43;
-  // Subtle scope breathing sway (nearly frozen while breathHeld is active)
+  // Subtle scope breathing sway + gyro inertial lag (nearly frozen while breathHeld is active)
   const swayMul = breathHeld ? 0.08 : 1;
-  const sx = cx + Math.sin(now * 0.0016) * 3.5 * swayMul;
-  const sy = cy + Math.cos(now * 0.0031) * 2.5 * swayMul;
+  const gLagX = clamp(-gyro.vx * 3.8, -14, 14) * swayMul;
+  const gLagY = clamp(-gyro.vy * 3.8, -12, 12) * swayMul;
+  const sx = cx + Math.sin(now * 0.0016) * 3.5 * swayMul + gLagX;
+  const sy = cy + Math.cos(now * 0.0031) * 2.5 * swayMul + gLagY;
   const activeList = getActiveTargets();
   const targetObj = target ? activeList.find(p => p.tid === target.tid) : (activeList.length ? [...activeList].sort((a, b) => b.bbox[3] - a.bbox[3])[0] : null);
   const estDist = targetObj ? estimateRangeMeters(targetObj) : null;
@@ -4015,6 +4254,9 @@ function drawGun(w, h) {
   const dip = Math.sin(t * Math.PI);
   const breatheX = Math.sin(now * 0.0022) * 3 * s;
   const breatheY = Math.cos(now * 0.0044) * 2 * s;
+  const gSwayX = clamp(-gyro.vx * 6.5, -24, 24) * s;
+  const gSwayY = clamp(-gyro.vy * 5.2, -18, 18) * s;
+  const gTilt = clamp(gyro.roll * 0.0045, -0.09, 0.09);
 
   const baseX = isLand ? w * 0.77 : w * 0.76;
   const baseY = isLand ? h * 0.96 : h * 0.93;
@@ -4022,11 +4264,11 @@ function drawGun(w, h) {
 
   g.save();
   g.translate(
-    baseX + breatheX + recoil.x * s,
-    baseY + breatheY + recoil.y * s + dip * 72 * s
+    baseX + breatheX + gSwayX + recoil.x * s,
+    baseY + breatheY + gSwayY + recoil.y * s + dip * 72 * s
   );
   g.scale(s * kickScale, s * kickScale);
-  g.rotate((isLand ? -0.34 : -0.31) + recoil.rot + dip * 0.44);
+  g.rotate((isLand ? -0.34 : -0.31) + gTilt + recoil.rot + dip * 0.44);
 
   const sk = curSkin();
   const sSteel = sk.metal || GEO_PAT.steel || '#272932';
@@ -4332,6 +4574,7 @@ function drawLoop() {
           updatePracticeHud();
         }
       }
+      stepGyro();
       updateVirtualBots(now, vw, vh);
       beginBloomFrame(w, h);
       drawProceduralRangeGrid(w, h, now);
@@ -4599,6 +4842,8 @@ function startMatch() {
   hideScoreboard();
   clearGeoPools();
   drillEndsAt = 0; drillDone = false; drillLastSec = 0;
+  recenterGyro(true);
+  if (gyro.enabled && !gyro.listening) enableGyro(false);
   breathHeld = false;
   remoteFeedPeer = null;
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
@@ -4935,6 +5180,8 @@ function resetRoom(msg) {
   bullets.length = 0;
   clearGeoPools();
   drillEndsAt = 0; drillDone = false; drillLastSec = 0;
+  detachGyroListeners();
+  recenterGyro(true);
   breathHeld = false;
   if (remoteFeedPeer) {
     remoteFeedPeer = null;
@@ -5066,6 +5313,7 @@ function startDrill(nextMode) {
   dmgNums.length = 0;
   clearGeoPools();
   resetPracStats();
+  recenterGyro(true);
   streakCount = 0;
   lastKoAt = 0;
   const dur = DRILL_DUR_MS[id] || 0;
@@ -5176,6 +5424,7 @@ function setPracticeKind(kind) {
 
 async function openPractice() {
   ensureAudio();
+  enableGyro(true);
   clearTimers();
   stopFire();
   hideScoreboard();
@@ -5240,6 +5489,8 @@ function closePractice() {
   drillEndsAt = 0;
   drillLastSec = 0;
   drillDone = false;
+  detachGyroListeners();
+  recenterGyro(true);
   mode = 'lobby';
   virtualBots = [];
   stopRecordClip();
@@ -5530,8 +5781,8 @@ $('scanCancel').onclick = closeScanner;
 $('scanFlip').onclick = () => startCamera(facing === 'environment' ? 'user' : 'environment').catch(e => say(e.message));
 $('scanAuto').onclick = startAutoScan;
 $('scanNow').onclick = captureFullBody;
-$('host').onclick = () => connectRoom(true);
-$('join').onclick = () => connectRoom(false);
+$('host').onclick = () => { enableGyro(true); connectRoom(true); };
+$('join').onclick = () => { enableGyro(true); connectRoom(false); };
 $('inviteWa').onclick = shareInviteWhatsApp;
 $('inviteCopy').onclick = copyInviteLink;
 $('leaveRoom').onclick = () => resetRoom('Left room.');
@@ -5581,6 +5832,8 @@ $('breathBtn').onclick = () => toggleBreath();
 $('flashBtn').onclick = () => { ensureAudio(); triggerFlashbang(); };
 $('remoteBtn').onclick = cycleRemoteFeed;
 $('reticleBtn').onclick = cycleReticle;
+$('gyroBtn').onclick = toggleGyro;
+$('recenterBtn').onclick = () => recenterGyro(false);
 $('pickAkm').onclick = () => { ensureAudio(); switchWeapon('akm'); };
 $('pickSniper').onclick = () => { ensureAudio(); switchWeapon('sniper'); };
 document.querySelectorAll('#lobbySkins [data-skin]').forEach(btn => {
@@ -5710,6 +5963,7 @@ window.addEventListener('keydown', e => {
   else if (k === 'b') { bloomOn = !bloomOn; updateTacUI(); }
   else if (k === 'k') { cycleSkin(); }
   else if (k === 'x') { ensureAudio(); triggerFlashbang(); }
+  else if (k === 'c') { recenterGyro(false); }
   else if (k === 'shift') { toggleBreath(true); }
   else if (k === 'r') { ensureAudio(); reload(); }
   else if (e.code === 'Space' && !e.repeat) {
