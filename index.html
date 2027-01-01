@@ -574,10 +574,11 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
 
 <div id="practiceBar" class="hide">
   <button id="pracExit">Exit</button>
-  <button id="pracAny" class="active">Any Person</button>
-  <button id="pracProf">My Profile</button>
+  <button id="pracAny" class="active">Any</button>
+  <button id="pracProf">Profile</button>
   <button id="pracBots" class="active">Bots: Mixed</button>
-  <button id="pracFlip">Flip Cam</button>
+  <button id="pracDrill">Drill: Free</button>
+  <button id="pracFlip">Flip</button>
 </div>
 
 <div id="screenFlash" class="hide"></div>
@@ -645,7 +646,7 @@ input:focus{border-color:#fff;box-shadow:0 0 0 1px var(--red),0 0 18px rgba(255,
       <span class="sbMvp" id="sbMvp"></span>
     </div>
     <table class="sbTable">
-      <thead><tr><th>Player</th><th>K</th><th>HS</th><th>HP</th><th>Long</th></tr></thead>
+      <thead><tr id="sbHeadRow"><th>Player</th><th>K</th><th>HS</th><th>HP</th><th>Long</th></tr></thead>
       <tbody id="sbBody"></tbody>
     </table>
     <div class="row">
@@ -996,7 +997,21 @@ let poseModel = null, cocoModel = null, reidModel = null, usingPose = false, rei
 let detectRunning = false, drawRunning = false;
 let mode = 'lobby'; // 'lobby' | 'scan' | 'match' | 'practice'
 let practiceKind = 'any'; // 'any' | 'profile'
-let pracStats = { hits: 0, heads: 0, kos: 0 };
+const DRILL_MODES = ['free', 'blitz', 'headshot', 'sniper'];
+const DRILL_LABELS = { free: 'Drill: Free', blitz: 'Drill: 30s', headshot: 'Drill: HS Only', sniper: 'Drill: Sniper' };
+const DRILL_DUR_MS = { free: 0, blitz: 30000, headshot: 0, sniper: 45000 };
+const DRILL_BEST_KEY = 'lsar_drill_best_v1';
+let drillMode = 'free', drillEndsAt = 0, drillLastSec = 0, drillDone = false, scoreboardMode = 'match';
+let pracStats = { shots: 0, hits: 0, heads: 0, kos: 0, combo: 0, maxCombo: 0, score: 0, longest: 0 };
+function readDrillBest() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(DRILL_BEST_KEY) || '{}');
+    return { blitz: Number(raw.blitz) || 0, sniper: Number(raw.sniper) || 0 };
+  } catch { return { blitz: 0, sniper: 0 }; }
+}
+function writeDrillBest(obj) {
+  try { localStorage.setItem(DRILL_BEST_KEY, JSON.stringify(obj)); } catch {}
+}
 const pracTargetHp = new Map();
 let detMs = 0, detFps = 0, lastDetTick = 0, bestMatchSeen = 0;
 let peer = null, name = '', isHost = false, code = '';
@@ -1264,6 +1279,18 @@ function sfxHitConfirm(isHead) {
     noiseBurst(0.025, 'bandpass', 1400, 600, 0.28, 0, 1.8);
     beep(720, 0.04, 'triangle', 0.09);
   }
+}
+
+function sfxArmorDeflect() {
+  noiseBurst(0.04, 'bandpass', 3200, 1900, 0.24, 0, 4.5);
+  beep(2420, 0.055, 'triangle', 0.08);
+  setTimeout(() => beep(1680, 0.07, 'sine', 0.06), 24);
+}
+
+function sfxDrillDone() {
+  [523, 659, 784, 1046].forEach((hz, i) => {
+    setTimeout(() => beep(hz, i === 3 ? 0.26 : 0.12, 'triangle', i === 3 ? 0.13 : 0.10), i * 85);
+  });
 }
 
 /* =========================
@@ -1723,6 +1750,11 @@ function getRatios(p) {
 function hitZone(p, cx, cy) {
   const k = p.k;
   const [bx, by, bw, bh] = p.bbox;
+  if (p.isDrone) {
+    const dx = cx - (bx + bw * 0.5), dy = cy - (by + bh * 0.5);
+    const r = Math.max(15, Math.max(bw, bh) * 0.62);
+    return Math.hypot(dx, dy) <= r ? 'head' : null;
+  }
   if (!k) {
     if (cx < bx || cx > bx + bw || cy < by || cy > by + bh) return null;
     const ry = (cy - by) / Math.max(1, bh);
@@ -2448,16 +2480,19 @@ const BOT_SPECS = {
   mixed: [
     { id: 'bot_1', name: 'Runner 16m', distM: 16, spd: 1.35, ampX: 0.34, ampY: 0.03, baseY: 0.55, col: '#ff173a', phase: 0.2 },
     { id: 'bot_2', name: 'Zigzag 28m', distM: 28, spd: 1.95, ampX: 0.38, ampY: 0.05, baseY: 0.51, col: '#ff5c77', phase: 2.1 },
+    { id: 'bot_drone', name: 'Drone 24m', distM: 24, spd: 2.15, ampX: 0.36, ampY: 0.10, baseY: 0.36, col: '#ffffff', phase: 1.3, isDrone: true },
     { id: 'bot_3', name: 'Sniper 54m', distM: 54, spd: 0.55, ampX: 0.14, ampY: 0.01, baseY: 0.47, col: '#ffffff', phase: 4.0 }
   ],
   moving: [
     { id: 'bot_1', name: 'Sprinter 12m', distM: 12, spd: 1.65, ampX: 0.38, ampY: 0.03, baseY: 0.57, col: '#ff173a', phase: 0.0 },
     { id: 'bot_2', name: 'Strafe 22m',   distM: 22, spd: 2.10, ampX: 0.40, ampY: 0.04, baseY: 0.52, col: '#ff5c77', phase: 1.9 },
+    { id: 'bot_drone', name: 'Drone 20m', distM: 20, spd: 2.45, ampX: 0.39, ampY: 0.11, baseY: 0.35, col: '#ffffff', phase: 0.7, isDrone: true },
     { id: 'bot_3', name: 'Flank 32m',    distM: 32, spd: 1.45, ampX: 0.36, ampY: 0.03, baseY: 0.49, col: '#ff8fa3', phase: 3.7 }
   ],
   long: [
     { id: 'bot_4', name: 'Scout 46m',  distM: 46, spd: 0.72, ampX: 0.18, ampY: 0.015, baseY: 0.48, col: '#ffffff', phase: 0.8 },
-    { id: 'bot_5', name: 'Sniper 62m', distM: 62, spd: 0.42, ampX: 0.11, ampY: 0.010, baseY: 0.46, col: '#ff173a', phase: 3.1 }
+    { id: 'bot_5', name: 'Sniper 62m', distM: 62, spd: 0.42, ampX: 0.11, ampY: 0.010, baseY: 0.46, col: '#ff173a', phase: 3.1 },
+    { id: 'bot_74', name: 'Sniper 74m', distM: 74, spd: 0.30, ampX: 0.09, ampY: 0.008, baseY: 0.44, col: '#ff8fa3', phase: 4.9 }
   ]
 };
 
@@ -2469,15 +2504,37 @@ function updateVirtualBots(now, vw, vh) {
   const specs = BOT_SPECS[botMode] || BOT_SPECS.mixed;
   const tan26 = Math.tan((26 * Math.PI) / 180);
   const t = now * 0.001;
+  const popActive = drillMode === 'blitz' || drillMode === 'sniper';
   virtualBots = specs.map(sp => {
     if (!pracTargetHp.has(sp.id)) pracTargetHp.set(sp.id, CONFIG.hp);
     const hp = pracTargetHp.get(sp.id);
     if (hp <= 0) return null;
+    const popWave = popActive && !sp.isDrone ? Math.sin(t * 1.45 + sp.phase * 1.7) : 1;
+    const popDip = popActive && !sp.isDrone ? Math.max(0, -popWave) * 0.10 : 0;
+    if (sp.isDrone) {
+      const sz = clamp(vh * (0.92 / (2 * sp.distM * tan26)) * 2.1, 28, vh * 0.18);
+      const cx = vw * (0.5 + Math.sin(t * sp.spd + sp.phase) * sp.ampX);
+      const cy = vh * (sp.baseY + Math.sin(t * sp.spd * 1.85 + sp.phase) * sp.ampY);
+      return {
+        tid: sp.id,
+        playerId: 'prac:' + sp.id,
+        botName: sp.name,
+        botCol: sp.col,
+        isBot: true,
+        isDrone: true,
+        conf: 1,
+        rawBest: 1,
+        distM: sp.distM,
+        parts: { head: true, torso: false, arms: false, legs: false, full: false, count: 1 },
+        k: null,
+        bbox: clampRect(cx - sz * 0.5, cy - sz * 0.5, sz, sz, vw, vh)
+      };
+    }
     // Height in video pixels matching real 1.72m person at sp.distM
     const hPx = clamp(vh * (1.72 / (2 * sp.distM * tan26)), 26, vh * 0.78);
     const wPx = hPx * 0.36;
     const cx = vw * (0.5 + Math.sin(t * sp.spd + sp.phase) * sp.ampX);
-    const cy = vh * (sp.baseY + Math.sin(t * sp.spd * 2.1 + sp.phase) * sp.ampY);
+    const cy = vh * (sp.baseY + Math.sin(t * sp.spd * 2.1 + sp.phase) * sp.ampY + popDip);
     const stride = sp.ampX > 0.2 ? 0.85 : 0.35;
     const k = buildBotSkeleton(cx, cy, hPx, t * sp.spd * 5.2 + sp.phase, stride);
     return {
@@ -2486,6 +2543,7 @@ function updateVirtualBots(now, vw, vh) {
       botName: sp.name,
       botCol: sp.col,
       isBot: true,
+      isDrone: false,
       conf: 1,
       rawBest: 1,
       distM: sp.distM,
@@ -3341,15 +3399,15 @@ const dmgNums = [];
 const matchStats = new Map();
 let recRecorder = null, recChunks = [], recActive = false, recStopTimer = null;
 
-function spawnDmgNum(x, y, dmg, isHead, distM) {
+function spawnDmgNum(x, y, dmg, isHead, distM, customTxt, customCol) {
   if (dmgNums.length >= 16) dmgNums.shift();
   dmgNums.push({
     x: x + (Math.random() - 0.5) * 18,
     y: y - 10,
     vy: isHead ? -2.2 : -1.6,
-    txt: isHead ? `-${dmg} HS` : `-${dmg}`,
+    txt: customTxt || (isHead ? `-${dmg} HS` : `-${dmg}`),
     sub: distM ? `${distM}m` : '',
-    col: isHead ? '#ffffff' : '#ff3b5c',
+    col: customCol || (isHead ? '#ffffff' : '#ff3b5c'),
     life: 1
   });
 }
@@ -3419,6 +3477,9 @@ function showScoreboard(winnerId) {
   const sb = $('scoreboard');
   const body = $('sbBody');
   if (!sb || !body) return;
+  scoreboardMode = 'match';
+  const hdr = $('sbHeadRow');
+  if (hdr) hdr.innerHTML = '<th>Player</th><th>K</th><th>HS</th><th>HP</th><th>Long</th>';
   const rows = players.map(p => {
     const st = ensureStat(p.id, p.name);
     return { name: p.name, hp: p.hp, kills: st.kills, heads: st.heads, longest: st.longest, id: p.id };
@@ -3444,7 +3505,10 @@ function showScoreboard(winnerId) {
   const w = players.find(p => p.id === winnerId);
   $('sbTitle').textContent = winnerId === (peer && peer.id) ? 'Victory!' : 'Match Over';
   $('sbMvp').textContent = w ? `MVP: ${w.name}` : '';
-  $('sbRematch').classList.toggle('hide', !isHost);
+  const rm = $('sbRematch');
+  rm.textContent = 'Rematch';
+  rm.classList.toggle('hide', !isHost);
+  $('sbClose').textContent = 'Lobby';
   sb.classList.remove('hide');
 }
 
@@ -3551,11 +3615,27 @@ function resolveBulletImpact(b) {
     spawnSparks(b.ex, endY, false, false);
     shotFeedback = `${b.distM}m MISS`;
     shotFeedbackAt = Date.now();
+    if (mode === 'practice' && !drillDone) {
+      pracStats.combo = 0;
+      updatePracticeHud();
+    }
     return;
   }
   const t = b.target;
   const wep = WEAPONS[b.wepId] || WEAPONS.akm;
   const isHead = t.z === 'head';
+  if (mode === 'practice' && !drillDone && drillMode === 'headshot' && !isHead) {
+    hitAt = Date.now();
+    zoneText = 'ARMOR';
+    shotFeedback = `${b.distM}m • DEFLECT`;
+    shotFeedbackAt = hitAt;
+    pracStats.combo = 0;
+    spawnSparks(b.ex, endY, false, false);
+    spawnDmgNum(b.ex, endY, 0, false, b.distM, 'ARMOR', '#d4d4d8');
+    sfxArmorDeflect();
+    updatePracticeHud();
+    return;
+  }
   const dmg = wep.damage[t.z] || wep.damage.body;
   hitAt = Date.now();
   zoneText = isHead ? 'HEADSHOT' : t.z.toUpperCase();
@@ -3572,22 +3652,31 @@ function resolveBulletImpact(b) {
     const next = Math.max(0, cur - dmg);
     pracStats.hits++;
     if (isHead) pracStats.heads++;
+    pracStats.combo++;
+    if (pracStats.combo > pracStats.maxCombo) pracStats.maxCombo = pracStats.combo;
+    const mul = Math.min(5, 1 + Math.floor(pracStats.combo / 3));
+    const isDroneHit = key === 'bot_drone';
+    const basePts = (isHead ? 100 : 40) + (isDroneHit ? 60 : 0) + (b.distM >= 40 ? 40 : (b.distM >= 25 ? 15 : 0));
+    pracStats.score += basePts * mul;
+    if (b.distM > pracStats.longest) pracStats.longest = b.distM;
     if (next === 0) {
       pracStats.kos++;
+      pracStats.score += 120 * mul;
       pracTargetHp.set(key, 0);
       beep(980, 0.12, 'triangle', 0.12);
-      pushKillFeed('You', 'Target', wep.label, isHead, b.distM);
+      pushKillFeed('You', isDroneHit ? 'AR Drone' : 'Target', wep.label, isHead, b.distM);
       const nowMs = Date.now();
       streakCount = (nowMs - lastKoAt < 6500) ? streakCount + 1 : 1;
       lastKoAt = nowMs;
-      const bTxt = streakCount >= 3 ? `UNSTOPPABLE ×${streakCount}` : streakCount === 2 ? 'DOUBLE KO' : (isHead ? `HEADSHOT • ${b.distM}m` : `ELIMINATED • ${b.distM}m`);
-      showBanner(bTxt, isHead);
+      const bTxt = streakCount >= 3 ? `UNSTOPPABLE ×${streakCount}` : streakCount === 2 ? 'DOUBLE KO' : (isDroneHit ? `DRONE DOWN • ${b.distM}m` : (isHead ? `HEADSHOT • ${b.distM}m` : `ELIMINATED • ${b.distM}m`));
+      showBanner(bTxt, isHead || isDroneHit);
       bumpCareer({ kos: 1, heads: isHead ? 1 : 0, longest: b.distM });
-      $('msg').textContent = `${isHead ? 'HEADSHOT ' : ''}KO • ${b.distM}m`;
+      $('msg').textContent = `${isHead ? 'HEADSHOT ' : ''}KO • +${basePts * mul + 120 * mul} • ${b.distM}m`;
+      const respawnMs = (drillMode === 'blitz' || drillMode === 'sniper') ? 600 : 950;
       later(() => {
         pracTargetHp.set(key, CONFIG.hp);
-        if (mode === 'practice') $('msg').textContent = '';
-      }, 950);
+        if (mode === 'practice' && !drillDone) $('msg').textContent = '';
+      }, respawnMs);
     } else {
       pracTargetHp.set(key, next);
       if (isHead) showBanner(`HEADSHOT • ${b.distM}m`, true);
@@ -4230,6 +4319,19 @@ function drawLoop() {
     }
 
     if ((mode === 'match' || mode === 'practice') && live) {
+      if (mode === 'practice' && drillEndsAt > 0 && !drillDone) {
+        const remMs = drillEndsAt - now;
+        if (remMs <= 0) {
+          finishDrill();
+        } else {
+          const remSec = Math.ceil(remMs / 1000);
+          if (remSec <= 5 && remSec !== drillLastSec) {
+            drillLastSec = remSec;
+            beep(880, 0.045, 'square', 0.05);
+          }
+          updatePracticeHud();
+        }
+      }
       updateVirtualBots(now, vw, vh);
       beginBloomFrame(w, h);
       drawProceduralRangeGrid(w, h, now);
@@ -4242,7 +4344,39 @@ function drawLoop() {
         const q = playerById(p.playerId, p.tid);
         const col = q ? (q.badgeCol || '#ff173a') : (p.rawBest >= CONFIG.minMatchScore - 0.1 ? '#ff8fa3' : '#71717a');
 
-        drawSkeleton(p, ox, oy, s, vw, mirrored, col, q ? 0.96 : 0.5);
+        if (p.isDrone) {
+          const dcx = X + W * 0.5, dcy = Y + H * 0.5, dr = Math.max(14, Math.min(W, H) * 0.5);
+          const rot = now * 0.0028;
+          g.save();
+          // Outer bullseye ring + inner glow ring
+          g.strokeStyle = '#ff173a';
+          g.lineWidth = 2.4;
+          g.beginPath();
+          g.arc(dcx, dcy, dr, 0, Math.PI * 2);
+          g.stroke();
+          g.strokeStyle = '#ffffff';
+          g.lineWidth = 1.6;
+          g.beginPath();
+          g.arc(dcx, dcy, dr * 0.56, 0, Math.PI * 2);
+          g.stroke();
+          // Side stabilizer fins
+          g.beginPath();
+          g.moveTo(dcx - dr * 1.38, dcy); g.lineTo(dcx - dr * 0.85, dcy);
+          g.moveTo(dcx + dr * 0.85, dcy); g.lineTo(dcx + dr * 1.38, dcy);
+          g.stroke();
+          // Core pulsing bullseye dot
+          g.fillStyle = '#ff173a';
+          g.beginPath();
+          g.arc(dcx, dcy, Math.max(3, dr * 0.2), 0, Math.PI * 2);
+          g.fill();
+          if (geoOn) {
+            drawWireMesh3D(GEO_LIB.octa, dcx, dcy, dr * 0.82, rot * 0.7, rot, rot * 0.35, '#ffffff', 1.35, 0.92);
+          }
+          g.restore();
+          bloomLine(dcx - dr, dcy, dcx + dr, dcy, 6, '#ff173a', 0.45);
+        } else {
+          drawSkeleton(p, ox, oy, s, vw, mirrored, col, q ? 0.96 : 0.5);
+        }
         drawBrackets(X, Y, W, H, col, Boolean(q));
         drawTargetBeacon3D(X, Y, W, col, Boolean(q), now);
 
@@ -4250,7 +4384,9 @@ function drawLoop() {
         const thrPct = Math.round(CONFIG.minMatchScore * 100);
         const distM = p.distM || estimateRangeMeters(p);
         const label = q ? `${q.name}  ${q.hp} HP` : 'Unrecognized';
-        const sub = p.isBot
+        const sub = p.isDrone
+          ? `${distM}m • AR Tactical Drone (+60)`
+          : p.isBot
           ? `${distM}m • AR ${p.distM >= 40 ? 'Long-Range' : 'Moving'} Target`
           : (mode === 'practice' && practiceKind === 'any')
             ? `${distM}m • Full-body ${p.parts.full ? 'locked' : 'partial'}`
@@ -4301,19 +4437,20 @@ function drawLoop() {
 
       // Hitmarker (fast layered stroke, crisp in both hip-fire and scope)
       if (now - hitAt < 240) {
+        const hmCol = zoneText === 'ARMOR' ? '#a1a1aa' : (zoneText === 'HEADSHOT' ? '#ffffff' : '#ff173a');
         g.beginPath();
         for (const a of [-1, 1]) for (const b of [-1, 1]) {
           g.moveTo(cx + a * 8, cy + b * 8);
           g.lineTo(cx + a * 21, cy + b * 21);
-          bloomLine(cx + a * 8, cy + b * 8, cx + a * 21, cy + b * 21, 7, zoneText === 'HEADSHOT' ? '#ffffff' : '#ff173a', 0.85);
+          bloomLine(cx + a * 8, cy + b * 8, cx + a * 21, cy + b * 21, 7, hmCol, 0.85);
         }
         g.strokeStyle = 'rgba(255,255,255,.45)';
         g.lineWidth = 7;
         g.stroke();
-        g.strokeStyle = '#ff173a';
+        g.strokeStyle = zoneText === 'ARMOR' ? '#71717a' : '#ff173a';
         g.lineWidth = 3.2;
         g.stroke();
-        g.fillStyle = '#ffffff';
+        g.fillStyle = zoneText === 'ARMOR' ? '#e4e4e7' : '#ffffff';
         g.font = 'bold 13px sans-serif';
         g.fillText(zoneText, cx + 24, cy - 20);
       }
@@ -4461,6 +4598,7 @@ function startMatch() {
   const kf = $('killFeed'); if (kf) kf.innerHTML = '';
   hideScoreboard();
   clearGeoPools();
+  drillEndsAt = 0; drillDone = false; drillLastSec = 0;
   breathHeld = false;
   remoteFeedPeer = null;
   if (scoped) { scoped = false; applyZoom(preScopeZoom).catch(() => {}); }
@@ -4599,6 +4737,10 @@ function fire() {
 
   sfxShot();
   navigator.vibrate && navigator.vibrate(isSniper ? [32, 12, 18] : [18, 8, 12]);
+  if (mode === 'practice' && !drillDone) {
+    pracStats.shots++;
+    updatePracticeHud();
+  }
   spawnBullet(w, h, aimed(), wep);
   if (!ammo) reload();
 }
@@ -4792,6 +4934,7 @@ function resetRoom(msg) {
   const kf = $('killFeed'); if (kf) kf.innerHTML = '';
   bullets.length = 0;
   clearGeoPools();
+  drillEndsAt = 0; drillDone = false; drillLastSec = 0;
   breathHeld = false;
   if (remoteFeedPeer) {
     remoteFeedPeer = null;
@@ -4884,11 +5027,138 @@ async function connectRoom(asHost) {
 /* =========================
    SOLO PRACTICE & THRESHOLD TUNING
 ========================= */
+function resetPracStats() {
+  pracStats = { shots: 0, hits: 0, heads: 0, kos: 0, combo: 0, maxCombo: 0, score: 0, longest: 0 };
+}
+
 function updatePracticeHud() {
-  $('me').textContent = `PRACTICE • ${pracStats.kos} KO`;
-  $('myhp').style.width = '100%';
-  $('myhp').style.background = BADGE_COLS[3];
-  $('left').textContent = `${pracStats.hits} hit • ${pracStats.heads} HS`;
+  const acc = pracStats.shots > 0 ? Math.round((pracStats.hits / pracStats.shots) * 100) : 0;
+  const mul = Math.min(5, 1 + Math.floor(pracStats.combo / 3));
+  if (drillEndsAt > 0 && !drillDone) {
+    const rem = Math.max(0, (drillEndsAt - Date.now()) / 1000);
+    const tag = drillMode === 'sniper' ? 'SNIPER' : 'BLITZ';
+    $('me').textContent = `${tag} ${rem.toFixed(1)}s${mul > 1 ? ` • ×${mul}` : ''}`;
+    $('myhp').style.width = `${clamp((rem / (DRILL_DUR_MS[drillMode] / 1000)) * 100, 0, 100)}%`;
+    $('myhp').style.background = rem <= 5 ? '#ff173a' : BADGE_COLS[3];
+    $('left').textContent = `${pracStats.score} PTS • ${acc}% ACC`;
+  } else if (drillMode === 'headshot') {
+    $('me').textContent = `HS ONLY • ${pracStats.kos} KO${mul > 1 ? ` • ×${mul}` : ''}`;
+    $('myhp').style.width = '100%';
+    $('myhp').style.background = '#ffffff';
+    $('left').textContent = `${pracStats.heads} HS • ${acc}% ACC`;
+  } else {
+    $('me').textContent = `FREE • ${pracStats.kos} KO${mul > 1 ? ` • ×${mul}` : ''}`;
+    $('myhp').style.width = '100%';
+    $('myhp').style.background = BADGE_COLS[3];
+    $('left').textContent = `${pracStats.score} PTS • ${acc}% ACC`;
+  }
+}
+
+function startDrill(nextMode) {
+  const id = DRILL_MODES.includes(nextMode) ? nextMode : 'free';
+  drillMode = id;
+  drillDone = false;
+  drillLastSec = 0;
+  stopFire();
+  hideScoreboard();
+  pracTargetHp.clear();
+  bullets.length = 0;
+  dmgNums.length = 0;
+  clearGeoPools();
+  resetPracStats();
+  streakCount = 0;
+  lastKoAt = 0;
+  const dur = DRILL_DUR_MS[id] || 0;
+  drillEndsAt = dur > 0 ? Date.now() + dur : 0;
+
+  if (id === 'sniper') {
+    if (activeWeapon !== 'sniper') switchWeapon('sniper');
+    botMode = 'long';
+    virtualBots = [];
+    const pb = $('pracBots');
+    if (pb) { pb.textContent = BOT_MODE_LABELS[botMode] || 'Bots'; pb.classList.add('active'); }
+  } else if ((id === 'blitz' || id === 'headshot') && botMode === 'off') {
+    botMode = 'mixed';
+    virtualBots = [];
+    const pb = $('pracBots');
+    if (pb) { pb.textContent = BOT_MODE_LABELS[botMode] || 'Bots'; pb.classList.add('active'); }
+  }
+  ammoByWeapon.akm = WEAPONS.akm.mag;
+  ammoByWeapon.sniper = WEAPONS.sniper.mag;
+  ammo = ammoByWeapon[activeWeapon];
+  reloading = false;
+  cyclingUntil = 0;
+  live = true;
+  const db = $('pracDrill');
+  if (db) {
+    db.textContent = DRILL_LABELS[id] || 'Drill';
+    db.classList.toggle('active', id !== 'free');
+  }
+  const banners = {
+    free: 'FREE RANGE',
+    blitz: '30S BLITZ • GO!',
+    headshot: 'HEADSHOT ONLY',
+    sniper: 'SNIPER TRIALS • 45S'
+  };
+  showBanner(banners[id] || 'DRILL START', id === 'headshot' || id === 'sniper');
+  updatePracticeHud();
+}
+
+function cycleDrillMode() {
+  const next = DRILL_MODES[(DRILL_MODES.indexOf(drillMode) + 1) % DRILL_MODES.length];
+  startDrill(next);
+}
+
+function finishDrill() {
+  if (drillDone) return;
+  drillDone = true;
+  drillEndsAt = 0;
+  live = false;
+  stopFire();
+  sfxDrillDone();
+  const acc = pracStats.shots > 0 ? Math.round((pracStats.hits / pracStats.shots) * 100) : 0;
+  const isSniper = drillMode === 'sniper';
+  const sc = pracStats.score;
+  const grade = isSniper
+    ? (sc >= 2200 ? 'S+' : sc >= 1600 ? 'S' : sc >= 1000 ? 'A' : sc >= 500 ? 'B' : 'C')
+    : (sc >= 2600 ? 'S+' : sc >= 1900 ? 'S' : sc >= 1200 ? 'A' : sc >= 650 ? 'B' : 'C');
+  const bests = readDrillBest();
+  const key = isSniper ? 'sniper' : 'blitz';
+  const isNew = sc > bests[key];
+  if (isNew) {
+    bests[key] = sc;
+    writeDrillBest(bests);
+  }
+  scoreboardMode = 'drill';
+  const hdr = $('sbHeadRow');
+  if (hdr) hdr.innerHTML = '<th>Metric</th><th>Result</th>';
+  const body = $('sbBody');
+  if (body) {
+    body.innerHTML = '';
+    const rows = [
+      ['Score', `${sc} PTS`],
+      ['KOs / Headshots', `${pracStats.kos} KO • ${pracStats.heads} HS`],
+      ['Accuracy', `${acc}% (${pracStats.hits}/${pracStats.shots})`],
+      ['Max Combo', `×${Math.min(5, 1 + Math.floor(pracStats.maxCombo / 3))} (${pracStats.maxCombo} streak)`],
+      ['Longest Shot', pracStats.longest ? `${pracStats.longest}m` : '--']
+    ];
+    rows.forEach(([k, v], idx) => {
+      const tr = document.createElement('tr');
+      if (idx === 0) tr.className = 'mvp';
+      const td1 = document.createElement('td'); td1.textContent = k;
+      const td2 = document.createElement('td'); td2.textContent = v;
+      tr.append(td1, td2);
+      body.append(tr);
+    });
+  }
+  $('sbTitle').textContent = `Drill Done • Grade ${grade}`;
+  $('sbMvp').textContent = isNew ? `NEW BEST: ${sc}` : `BEST: ${bests[key]}`;
+  const rm = $('sbRematch');
+  rm.textContent = 'Run Again';
+  rm.classList.remove('hide');
+  $('sbClose').textContent = 'Free Range';
+  $('scoreboard').classList.remove('hide');
+  updatePracticeHud();
 }
 
 function setPracticeKind(kind) {
@@ -4908,6 +5178,7 @@ async function openPractice() {
   ensureAudio();
   clearTimers();
   stopFire();
+  hideScoreboard();
   tracks.clear();
   pracTargetHp.clear();
   bullets.length = 0;
@@ -4925,7 +5196,11 @@ async function openPractice() {
   CONFIG.reloadMs = curWep().reloadMs;
   CONFIG.fireGapMs = curWep().fireGapMs;
   CONFIG.damage = curWep().damage;
-  pracStats = { hits: 0, heads: 0, kos: 0 };
+  resetPracStats();
+  drillMode = 'free';
+  drillEndsAt = 0;
+  drillLastSec = 0;
+  drillDone = false;
   mode = 'practice';
   ammo = ammoByWeapon[activeWeapon];
   reloading = false;
@@ -4943,6 +5218,8 @@ async function openPractice() {
   ensureDrawLoop();
   const pb = $('pracBots');
   if (pb) { pb.textContent = BOT_MODE_LABELS[botMode] || 'Bots'; pb.classList.toggle('active', botMode !== 'off'); }
+  const db = $('pracDrill');
+  if (db) { db.textContent = DRILL_LABELS.free; db.classList.remove('active'); }
   setPracticeKind(myProfile ? 'profile' : 'any');
   updatePracticeHud();
   try {
@@ -4958,7 +5235,11 @@ async function openPractice() {
 function closePractice() {
   stopFire();
   clearTimers();
+  hideScoreboard();
   live = false;
+  drillEndsAt = 0;
+  drillLastSec = 0;
+  drillDone = false;
   mode = 'lobby';
   virtualBots = [];
   stopRecordClip();
@@ -5256,14 +5537,23 @@ $('inviteCopy').onclick = copyInviteLink;
 $('leaveRoom').onclick = () => resetRoom('Left room.');
 $('startMatch').onclick = hostBegin;
 $('againOverlay').onclick = hostBegin;
-$('sbRematch').onclick = () => { hideScoreboard(); hostBegin(); };
-$('sbClose').onclick = () => { hideScoreboard(); resetRoom('Match ended.'); };
+$('sbRematch').onclick = () => {
+  hideScoreboard();
+  if (scoreboardMode === 'drill') startDrill(drillMode);
+  else hostBegin();
+};
+$('sbClose').onclick = () => {
+  hideScoreboard();
+  if (scoreboardMode === 'drill') startDrill('free');
+  else resetRoom('Match ended.');
+};
 
 $('startPractice').onclick = openPractice;
 $('pracExit').onclick = closePractice;
 $('pracAny').onclick = () => setPracticeKind('any');
 $('pracProf').onclick = () => setPracticeKind('profile');
 $('pracBots').onclick = cycleBotMode;
+$('pracDrill').onclick = cycleDrillMode;
 $('pracFlip').onclick = () => startCamera(facing === 'environment' ? 'user' : 'environment').catch(() => {});
 
 $('weaponBtn').onclick = () => { ensureAudio(); switchWeapon(); };
